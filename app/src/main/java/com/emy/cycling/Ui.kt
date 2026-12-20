@@ -139,3 +139,11 @@ class BarChart(ctx: Context, private val vals: FloatArray, private val labels: L
         }
     }
 }
+
+fun fmtDist(m: Double): String =
+    if (m < 1000) "%d m".format(Locale.US, (Math.round(m / 10.0) * 10).toInt()) else "%.1f km".format(Locale.US, m / 1000.0)
+
+fun fmtEta(sec: Double): String {
+    val m = Math.round(sec / 60.0).toInt()
+    return if (m >= 60) "%d j %d mnt".format(Locale.US, m / 60, m % 60) else "$m mnt"
+}
