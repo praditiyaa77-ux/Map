@@ -25,6 +25,7 @@ class DetailActivity : AppCompatActivity() {
         super.onCreate(b)
         val pal = Pal(this)
         val id = intent.getLongExtra("id", -1)
+        val tripId = id
         val db = Db(this)
         val trip = db.trip(id)
         if (trip == null) { finish(); return }
@@ -73,11 +74,22 @@ class DetailActivity : AppCompatActivity() {
             setOnClickListener {
                 AlertDialog.Builder(this@DetailActivity)
                     .setTitle("Hapus perjalanan ini?")
-                    .setPositiveButton("Hapus") { _, _ -> db.delete(id); finish() }
+                    .setPositiveButton("Hapus") { _, _ -> db.delete(tripId); finish() }
                     .setNegativeButton("Batal", null)
                     .show()
             }
         }
+        val bFollow = btn("Ikuti rute ini", pal.card, pal.text).apply {
+            setOnClickListener {
+                startActivity(
+                    Intent(this@DetailActivity, MainActivity::class.java)
+                        .putExtra("route_id", tripId)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
+                finish()
+            }
+        }
+        col.addView(bFollow, lp(MATCH, WRAP, 0f, 4))
         col.addView(row(bExport, bDel))
 
         setContentView(ScrollView(this).apply { setBackgroundColor(pal.bg); addView(col) })
