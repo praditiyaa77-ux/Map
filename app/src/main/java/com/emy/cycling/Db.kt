@@ -60,8 +60,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "emy_cycling.db", null, 1) {
     }
 
     fun trip(id: Long): Trip? {
-        readableDatabase.rawQuery("SELECT $cols FROM trips WHERE id=?", arrayOf(id.toString())).use { c ->
-            return if (c.moveToFirst()) read(c) else null
+        return readableDatabase.rawQuery("SELECT $cols FROM trips WHERE id=?", arrayOf(id.toString())).use { c ->
+            if (c.moveToFirst()) read(c) else null
         }
     }
 
