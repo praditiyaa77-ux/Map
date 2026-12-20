@@ -374,7 +374,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         toast("Mencari lokasi awal…")
-        LocationManagerCompat.getCurrentLocation(lm, prov, null, ContextCompat.getMainExecutor(this)) { loc: Location? ->
+        val cancel: android.os.CancellationSignal? = null
+        LocationManagerCompat.getCurrentLocation(lm, prov, cancel, ContextCompat.getMainExecutor(this)) { loc: Location? ->
             if (loc != null) cb(loc.latitude, loc.longitude)
             else if (last != null) cb(last.latitude, last.longitude)
             else toast("Lokasi tidak ditemukan")
