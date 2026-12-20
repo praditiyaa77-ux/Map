@@ -55,8 +55,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navCard: LinearLayout
     private lateinit var navLine1: TextView
     private lateinit var navLine2: TextView
-    private val line = Polyline()
-    private val guideLine = Polyline()
+    private lateinit var line: Polyline
+    private lateinit var guideLine: Polyline
     private lateinit var marker: Marker
     private lateinit var destMarker: Marker
     private lateinit var aMarker: Marker
@@ -190,6 +190,8 @@ class MainActivity : AppCompatActivity() {
             controller.setCenter(GeoPoint(-6.2, 106.8))
             lockParentScroll()
         }
+        guideLine = Polyline(map)
+        line = Polyline(map)
         guideLine.outlinePaint.color = 0xFF2979FF.toInt()
         guideLine.outlinePaint.strokeWidth = 10f
         map.overlays.add(MapEventsOverlay(object : MapEventsReceiver {
@@ -423,7 +425,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadOffline() {
-        val box = map.boundingBox.increaseByScale(4f)
+        val vb = map.boundingBox
+        val padLat = (vb.latNorth - vb.latSouth) * 1.5
+        val padLon = (vb.lonEast - vb.lonWest) * 1.5
+        val box = BoundingBox(
+            (vb.latNorth + padLat).coerceAtMost(85.0),
+            (vb.lonEast + padLon).coerceAtMost(180.0),
+            (vb.latSouth - padLat).coerceAtLeast(-85.0),
+            (vb.lonWest - padLon).coerceAtLeast(-180.0)
+        )
         val cm = CacheManager(map)
         var zMax = 17
         while (zMax > 13 && cm.possibleTilesInArea(box, 13, zMax) > 1500) zMax--
