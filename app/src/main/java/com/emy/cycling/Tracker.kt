@@ -20,6 +20,7 @@ object Tracker {
     var lat = 0.0
     var lon = 0.0
     var hasFix = false
+    var weightKg = 70f
     var listener: (() -> Unit)? = null
 
     private var lastLoc: Location? = null
@@ -39,7 +40,7 @@ object Tracker {
                 a < 30 -> 10.0
                 else -> 12.0
             }
-            return (met * 70.0 * movingSec / 3600.0).toInt()
+            return (met * weightKg.toDouble() * movingSec / 3600.0).toInt()
         }
 
     fun reset() {
@@ -64,6 +65,7 @@ object Tracker {
         if (loc.accuracy > 35f) { listener?.invoke(); return }
         hasFix = true
         lat = loc.latitude; lon = loc.longitude
+        Guide.update(lat, lon)
 
         val prev = lastLoc
         var kmh = when {
