@@ -57,7 +57,7 @@ class DetailActivity : AppCompatActivity() {
             if (geo.isNotEmpty()) controller.setCenter(geo[0])
             lockParentScroll()
         }
-        val pl = Polyline().apply {
+        val pl = Polyline(m).apply {
             setPoints(geo)
             outlinePaint.color = pal.accent
             outlinePaint.strokeWidth = 12f
