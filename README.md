@@ -4,3 +4,8 @@ Buka folder ini di Android Studio (Koala atau lebih baru, JDK 17) lalu Sync Grad
 Fitur: dashboard GPS live, auto pause/resume, kalori, kompas, peta OpenStreetMap,
 riwayat (SQLite), grafik kecepatan, statistik 7 hari/bulan, export GPX, tema terang/gelap,
 Foreground Service agar tracking jalan saat layar mati. Tanpa server.
+
+## Build via GitHub Actions
+Push project ini ke GitHub (branch main). Buka tab Actions > "Build APK" > run terbaru,
+lalu unduh artifact "EmyCycling-debug-apk" di bagian bawah halaman run.
+Bisa juga dijalankan manual lewat tombol "Run workflow".
