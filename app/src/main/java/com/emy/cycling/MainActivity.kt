@@ -185,8 +185,6 @@ class MainActivity : AppCompatActivity() {
         prefs = getSharedPreferences("emy", MODE_PRIVATE)
         Tracker.weightKg = prefs.getFloat("weight", 70f)
 
-        Yt.init(this)
-
         tts = TextToSpeech(this) { st ->
             if (st == TextToSpeech.SUCCESS) {
                 val r = tts?.setLanguage(Locale("id", "ID"))
@@ -462,7 +460,7 @@ class MainActivity : AppCompatActivity() {
         return ScrollView(this).apply { addView(setCol) }
     }
 
-    // ------------------------------------------------------------------ tab Musik (YouTube.js)
+    // ------------------------------------------------------------------ tab Musik (Audius)
 
     private fun buildMusicPage(): View {
         val page = LinearLayout(this).apply {
@@ -543,25 +541,21 @@ class MainActivity : AppCompatActivity() {
     private fun updateMusicStatus() {
         if (!::musicStatus.isInitialized) return
         if (results.isNotEmpty()) return
-        musicStatus.text = when (Yt.state) {
-            2 -> "Siap. Ketik judul lagu atau nama artis."
-            3 -> Yt.stateMsg
-            else -> "Menyiapkan YouTube.js…"
-        }
+        musicStatus.text = "Siap. Ketik judul lagu atau nama artis (katalog Audius)."
     }
 
     private fun doMusicSearch() {
         val q = musicSearch.text.toString().trim()
         if (q.isEmpty()) return
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(musicSearch.windowToken, 0)
-        musicStatus.text = if (Yt.state == 2) "Mencari…" else "Menyiapkan YouTube.js, pencarian dijalankan setelah siap…"
-        Yt.search(q) { json, err ->
+        musicStatus.text = "Mencari…"
+        Yt.search(q) { list, err ->
             if (isFinishing || isDestroyed) return@search
-            if (json == null) {
+            if (list == null) {
                 musicStatus.text = "Gagal mencari: " + (err ?: "tidak diketahui")
             } else {
                 try {
-                    results = Yt.parseTracks(json)
+                    results = list
                     musicStatus.text = if (results.isEmpty()) "Tidak ada hasil untuk \"$q\"" else "${results.size} hasil · ketuk untuk memutar"
                     renderResults()
                 } catch (e: Exception) {
@@ -779,7 +773,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (YouTube.js)", valueText("v1.4.3"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (Audius)", valueText("v1.4.4"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
@@ -1514,7 +1508,6 @@ class MainActivity : AppCompatActivity() {
         started = true
         Tracker.listener = { refresh() }
         MusicPlayer.listener = { updateMusicUi(true) }
-        Yt.onState = { updateMusicStatus() }
         ContextCompat.registerReceiver(this, provReceiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
         startGpsMonitor()
         // Pertama kali dibuka: minta izin lokasi lalu cari posisi otomatis
@@ -1534,7 +1527,6 @@ class MainActivity : AppCompatActivity() {
         try { unregisterReceiver(provReceiver) } catch (_: Exception) {}
         Tracker.listener = null
         MusicPlayer.listener = null
-        Yt.onState = null
         super.onStop()
     }
 
