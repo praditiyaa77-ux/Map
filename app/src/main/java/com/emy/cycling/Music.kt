@@ -1,6 +1,5 @@
 package com.emy.cycling
 
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,12 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.util.Base64
 import android.util.Log
-import android.webkit.ConsoleMessage
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebView
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -34,184 +28,84 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
+import java.net.URLEncoder
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 
 data class Track(val id: String, val title: String, val artist: String, val dur: String)
 
 /**
- * Jembatan ke YouTube.js (https://ytjs.dev). Library JavaScript dijalankan di WebView tersembunyi;
- * seluruh request HTTP-nya dikerjakan native (HttpURLConnection) lewat Android.fetch, jadi tanpa proxy/server.
+ * Sumber musik: Audius (https://docs.audius.org/api), katalog musik terbuka dengan API publik.
+ * Pencarian dan stream berupa HTTPS biasa (MP3 progresif) tanpa login, tanpa API key, tanpa token anti-bot,
+ * sehingga tidak ada lagi masalah 403 / decipher seperti pada YouTube.
+ *
+ * Catatan: katalog Audius didominasi musik independen (elektronik, hip-hop, lo-fi, dll), bukan lagu pop arus utama.
  */
 object Yt {
-    /** Versi paket npm youtubei.js yang dimuat dari jsDelivr. Ganti ke versi tertentu (mis. "x.y.z") untuk mengunci. */
-    const val VERSION = "latest"
+    private const val TAG = "Audius"
+    private const val HOST = "https://api.audius.co"
+    const val APP_NAME = "EmyCycling"
+    const val USER_AGENT = "EmyCycling/1.4.4 (Android)"
 
-    private const val TAG = "YtJs"
     private val main = Handler(Looper.getMainLooper())
-    private var web: WebView? = null
     private val pool = Executors.newCachedThreadPool()
-    private val bodies = ConcurrentHashMap<Int, ByteArray>()
-    private val calls = ConcurrentHashMap<Int, (String?, String?) -> Unit>()
-    private class Req(val fn: String, val arg: String, val cb: (String?, String?) -> Unit)
-    private val queued = ArrayList<Req>()
-    private val seq = AtomicInteger()
 
-    /** 0 = belum mulai, 1 = memuat, 2 = siap, 3 = gagal. */
-    @Volatile var state = 0
-    @Volatile var stateMsg = ""
-    var onState: (() -> Unit)? = null
+    /** Selalu siap: tidak ada komponen yang perlu dimuat. Dipertahankan agar UI lama tetap kompatibel. */
+    val ready: Boolean get() = true
 
-    private const val UA_DESKTOP =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    private const val UA_ANDROID = "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip"
-    private const val UA_VR =
-        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-    private const val UA_YTM = "com.google.android.apps.youtube.music/6.48.52 (Linux; U; Android 14) gzip"
-    private const val UA_IOS = "com.google.ios.youtube/19.09.3 (iPhone16,2; U; CPU iOS 17_4 like Mac OS X)"
+    /** URL stream (redirect ke node konten Audius, MP3). */
+    fun streamUrl(id: String): String =
+        "$HOST/v1/tracks/${URLEncoder.encode(id, "UTF-8")}/stream?app_name=$APP_NAME"
 
-    /** Harus dipanggil dari main thread. */
-    @SuppressLint("SetJavaScriptEnabled")
-    fun init(ctx: Context) {
-        if (web != null) return
-        state = 1
-        try {
-            val w = WebView(ctx.applicationContext)
-            w.settings.javaScriptEnabled = true
-            w.settings.domStorageEnabled = true
-            w.settings.allowFileAccess = false
-            w.addJavascriptInterface(Bridge(), "Android")
-            w.webChromeClient = object : WebChromeClient() {
-                override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                    Log.d(TAG, m.message()); return true
-                }
+    /** cb dipanggil di main thread: (daftar lagu, null) atau (null, pesan error). */
+    fun search(q: String, cb: (List<Track>?, String?) -> Unit) {
+        pool.execute {
+            var result: List<Track>? = null
+            var error: String? = null
+            try {
+                val url = "$HOST/v1/tracks/search?query=${URLEncoder.encode(q, "UTF-8")}&limit=40&app_name=$APP_NAME"
+                result = parseTracks(httpGet(url))
+            } catch (e: Exception) {
+                Log.w(TAG, "search gagal", e)
+                error = e.message ?: e.javaClass.simpleName
             }
-            val html = ctx.assets.open("yt.html").bufferedReader().use { it.readText() }.replace("__VER__", VERSION)
-            w.loadDataWithBaseURL("https://www.youtube.com/", html, "text/html", "utf-8", null)
-            web = w
-        } catch (e: Throwable) {
-            state = 3
-            stateMsg = "WebView tidak tersedia: ${e.message}"
-            onState?.invoke()
+            main.post { cb(result, error) }
         }
     }
 
-    fun search(q: String, cb: (String?, String?) -> Unit) = call("ytSearch", q, cb)
-    fun resolve(videoId: String, startClient: Int, cb: (String?, String?) -> Unit) = call("ytResolve", "$videoId|$startClient", cb)
-
-    private fun call(fn: String, arg: String, cb: (String?, String?) -> Unit) {
-        main.post {
-            when (state) {
-                3 -> cb(null, stateMsg)
-                2 -> invoke(fn, arg, cb)
-                else -> queued.add(Req(fn, arg, cb))
-            }
-        }
-    }
-
-    private fun invoke(fn: String, arg: String, cb: (String?, String?) -> Unit) {
-        val id = seq.incrementAndGet()
-        calls[id] = cb
-        web?.evaluateJavascript("window.$fn($id, ${JSONObject.quote(arg)})", null)
-    }
-
-    private fun setState(s: Int, msg: String) {
-        main.post {
-            state = s
-            stateMsg = msg
-            val q = ArrayList(queued)
-            queued.clear()
-            if (s == 2) q.forEach { invoke(it.fn, it.arg, it.cb) }
-            else if (s == 3) { calls.clear(); q.forEach { it.cb(null, msg) } }
-            onState?.invoke()
-        }
-    }
-
-    private fun uaFor(clientId: String?, body: String): String {
-        val c = clientId ?: Regex("\"clientName\"\\s*:\\s*\"(\\w+)\"").find(body)?.groupValues?.get(1)
-        return when (c) {
-            "5", "IOS" -> UA_IOS
-            "3", "ANDROID" -> UA_ANDROID
-            "28", "ANDROID_VR" -> UA_VR
-            "21", "YTMUSIC_ANDROID" -> UA_YTM
-            else -> UA_DESKTOP
-        }
-    }
-
-    private fun doFetch(id: Int, url: String, method: String, headersJson: String, bodyB64: String) {
-        val meta = JSONObject()
+    private fun httpGet(url: String): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
         try {
-            val conn = URL(url).openConnection() as HttpURLConnection
-            conn.requestMethod = method
+            conn.requestMethod = "GET"
             conn.connectTimeout = 15000
-            conn.readTimeout = 30000
+            conn.readTimeout = 20000
             conn.instanceFollowRedirects = true
-            val hs = JSONObject(headersJson)
-            val bodyBytes = if (bodyB64.isEmpty()) null else Base64.decode(bodyB64, Base64.DEFAULT)
-            var hasUa = false
-            for (k in hs.keys()) {
-                val lk = k.lowercase()
-                if (lk == "accept-encoding" || lk == "content-length" || lk == "host") continue
-                if (lk == "user-agent") hasUa = true
-                conn.setRequestProperty(k, hs.getString(k))
-            }
-            // WebView membuang header terlarang (User-Agent, Origin, Referer); dilengkapi di sisi native.
-            if (!hasUa) {
-                val cid = if (hs.has("x-youtube-client-name")) hs.getString("x-youtube-client-name") else null
-                conn.setRequestProperty("User-Agent", uaFor(cid, bodyBytes?.toString(Charsets.UTF_8) ?: ""))
-            }
-            if (url.contains("youtube.com")) {
-                if (!hs.has("origin")) conn.setRequestProperty("Origin", "https://www.youtube.com")
-                if (!hs.has("referer")) conn.setRequestProperty("Referer", "https://www.youtube.com/")
-            }
-            if (bodyBytes != null) {
-                conn.doOutput = true
-                conn.outputStream.use { it.write(bodyBytes) }
-            }
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            conn.setRequestProperty("Accept", "application/json")
             val status = conn.responseCode
-            val stream = if (status >= 400) conn.errorStream else conn.inputStream
-            val data = stream?.use { it.readBytes() } ?: ByteArray(0)
-            bodies[id] = data
-            val hdr = JSONObject()
-            for ((k, v) in conn.headerFields) if (k != null) hdr.put(k.lowercase(), v.joinToString(", "))
-            meta.put("status", status).put("headers", hdr)
-        } catch (e: Exception) {
-            meta.put("error", e.message ?: e.javaClass.simpleName)
-        }
-        main.post { web?.evaluateJavascript("window.__res($id, ${JSONObject.quote(meta.toString())})", null) }
-    }
-
-    class Bridge {
-        @JavascriptInterface fun ready() = setState(2, "")
-        @JavascriptInterface fun initError(msg: String) = setState(3, "Gagal memuat YouTube.js: $msg")
-        @JavascriptInterface fun fetch(id: Int, url: String, method: String, headers: String, body: String) {
-            pool.execute { doFetch(id, url, method, headers, body) }
-        }
-        @JavascriptInterface fun body(id: Int): String {
-            val b = bodies.remove(id) ?: return ""
-            return Base64.encodeToString(b, Base64.NO_WRAP)
-        }
-        @JavascriptInterface fun result(id: Int, json: String, err: String) {
-            val cb = calls.remove(id) ?: return
-            main.post { if (err.isEmpty()) cb(json, null) else cb(null, err) }
+            if (status !in 200..299) throw java.io.IOException("Server Audius membalas HTTP $status")
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
         }
     }
 
     fun parseTracks(json: String): List<Track> {
-        val arr: JSONArray = JSONObject(json).getJSONArray("items")
-        return List(arr.length()) {
-            val o = arr.getJSONObject(it)
-            Track(o.getString("id"), o.optString("title"), o.optString("artist"), o.optString("dur"))
+        val arr: JSONArray = JSONObject(json).optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<Track>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            if (id.isEmpty()) continue
+            // Lewati lagu yang tidak bisa diputar (dihapus, tidak bisa di-stream, atau berbayar/terkunci).
+            if (o.has("is_streamable") && !o.optBoolean("is_streamable", true)) continue
+            if (o.optBoolean("is_delete", false) || o.optBoolean("is_stream_gated", false)) continue
+            val sec = o.optLong("duration", 0)
+            val dur = if (sec > 0) "%d:%02d".format(sec / 60, sec % 60) else ""
+            val artist = o.optJSONObject("user")?.optString("name") ?: ""
+            out.add(Track(id, o.optString("title"), artist, dur))
+            if (out.size >= 25) break
         }
-    }
-
-    fun userAgentFor(client: String): String = when (client) {
-        "IOS" -> UA_IOS
-        "ANDROID" -> UA_ANDROID
-        "ANDROID_VR" -> UA_VR
-        "YTMUSIC_ANDROID" -> UA_YTM
-        else -> UA_DESKTOP
+        return out
     }
 }
 
@@ -219,7 +113,6 @@ object Yt {
 object MusicPlayer {
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
-    private val clients = listOf("ANDROID_VR", "TV_EMBEDDED", "YTMUSIC_ANDROID", "IOS", "ANDROID", "TV", "MWEB", "WEB")
 
     var queue: List<Track> = emptyList()
     var index = -1
@@ -230,8 +123,6 @@ object MusicPlayer {
 
     private var player: ExoPlayer? = null
     private var token = 0
-    /** Riwayat kegagalan per client untuk satu lagu, ditampilkan utuh saat semua gagal. */
-    private val trail = ArrayList<String>()
 
     val current: Track? get() = queue.getOrNull(index)
     val active: Boolean get() = current != null
@@ -253,40 +144,25 @@ object MusicPlayer {
         loading = true
         playing = false
         releasePlayer()
-        trail.clear()
         val my = ++token
         MusicService.start(app)
         changed()
-        fetch(t, 0, my)
+        startPlayer(Yt.streamUrl(t.id), my, 0)
     }
 
     private fun fail(my: Int, msg: String) {
         if (my != token) return
         loading = false; playing = false
-        error = if (trail.isEmpty()) msg else trail.joinToString(" | ") + " | " + msg
+        error = msg
         releasePlayer()
         changed()
     }
 
-    private fun fetch(t: Track, startClient: Int, my: Int) {
-        Yt.resolve(t.id, startClient) { json, err ->
-            if (my != token) return@resolve
-            if (json == null) { fail(my, err ?: "Gagal mengambil audio"); return@resolve }
-            try {
-                val o = JSONObject(json)
-                val client = o.optString("client")
-                startPlayer(o.getString("url"), Yt.userAgentFor(client), my, t, clients.indexOf(client))
-            } catch (e: Exception) {
-                fail(my, "Data audio tidak valid")
-            }
-        }
-    }
-
     @androidx.annotation.OptIn(UnstableApi::class)
-    private fun startPlayer(url: String, ua: String, my: Int, t: Track, ci: Int) {
+    private fun startPlayer(url: String, my: Int, attempt: Int) {
         try {
             val ds = DefaultHttpDataSource.Factory()
-                .setUserAgent(ua)
+                .setUserAgent(Yt.USER_AGENT)
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(15000)
                 .setReadTimeoutMs(20000)
@@ -317,13 +193,18 @@ object MusicPlayer {
                     val code = (e.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
                     val cause = e.cause?.message?.take(80)
                     val detail = e.errorCodeName + (if (code != null) " HTTP $code" else "") + (if (cause != null && code == null) " ($cause)" else "")
-                    trail.add((clients.getOrNull(ci) ?: "?") + " [putar]: " + detail)
-                    if (ci in 0 until clients.size - 1) {
-                        // Stream client ini ditolak: coba client InnerTube berikutnya.
-                        Log.w("MusicPlayer", "client ${clients[ci]} gagal ($detail), coba berikutnya")
-                        main.post { if (my == token) { releasePlayer(); loading = true; changed(); fetch(t, ci + 1, my) } }
-                    } else {
-                        main.post { fail(my, "Gagal memutar: $detail") }
+                    Log.w("MusicPlayer", "gagal memutar (percobaan ${attempt + 1}): $detail")
+                    // Node konten Audius bisa sesekali gagal/timeout; permintaan ulang diarahkan ke node lain.
+                    // HTTP 4xx berarti lagu memang tidak bisa diputar, jadi tidak diulang.
+                    val retryable = attempt < 2 && (code == null || code >= 500)
+                    main.post {
+                        if (my != token) return@post
+                        if (retryable) {
+                            releasePlayer(); loading = true; changed()
+                            main.postDelayed({ if (my == token) startPlayer(url, my, attempt + 1) }, 800)
+                        } else {
+                            fail(my, "Gagal memutar: $detail")
+                        }
                     }
                 }
             })
