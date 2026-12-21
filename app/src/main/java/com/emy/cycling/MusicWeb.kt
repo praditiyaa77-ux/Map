@@ -2,12 +2,16 @@ package com.emy.cycling
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -54,7 +58,13 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
     @SuppressLint("SetJavaScriptEnabled")
     fun open() {
         if (web != null) return
-        val w = try { WebView(act) } catch (_: Exception) { errorBox.visibility = View.VISIBLE; return }
+        askBattery()
+        // WebView yang masih memutar lagu dari sebelum aplikasi ditutup dipakai lagi.
+        val w = held ?: try { BackgroundWebView(MutableContextWrapper(act)) }
+            catch (_: Exception) { errorBox.visibility = View.VISIBLE; return }
+        (w.context as MutableContextWrapper).baseContext = act
+        val fresh = held == null
+        held = w
         w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -65,7 +75,7 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
         w.addJavascriptInterface(Bridge(act.applicationContext), "EmyMusic")
-        NowPlaying.command = ::control
+        NowPlaying.command = { c, a -> w.evaluateJavascript("window.emyCmd && window.emyCmd('$c', $a)", null) }
         w.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(v: WebView?, p: Int) {
                 progress.progress = p
@@ -96,9 +106,10 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
             }
         }
         web = w
+        (w.parent as? ViewGroup)?.removeView(w)
         view.addView(w, 0, FrameLayout.LayoutParams(MATCH, MATCH))
         errorBox.visibility = View.GONE
-        w.loadUrl(HOME)
+        if (fresh) w.loadUrl(HOME)
     }
 
     fun goBack(): Boolean {
@@ -119,6 +130,7 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
         NowPlaying.command = null
         web?.let { view.removeView(it); it.destroy() }
         web = null
+        held = null
     }
 
     private class Bridge(private val ctx: Context) {
@@ -130,17 +142,59 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
         }
     }
 
-    private fun control(cmd: String, arg: Long) {
-        web?.evaluateJavascript("window.emyCmd && window.emyCmd('$cmd', $arg)", null)
+    /** Activity ditutup: kalau lagu sedang jalan, WebView dilepas dari layar tetapi tetap hidup. */
+    fun release() {
+        val w = web ?: return
+        if (!NowPlaying.playing) { destroy(); return }
+        view.removeView(w)
+        w.webChromeClient = null
+        w.webViewClient = detachedClient(act.applicationContext)
+        (w.context as MutableContextWrapper).baseContext = act.applicationContext
+        web = null
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun askBattery() {
+        val prefs = act.getSharedPreferences("music", Context.MODE_PRIVATE)
+        val power = act.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (prefs.getBoolean("asked_battery", false) || power.isIgnoringBatteryOptimizations(act.packageName)) return
+        prefs.edit().putBoolean("asked_battery", true).apply()
+        AlertDialog.Builder(act)
+            .setTitle("Musik di latar belakang")
+            .setMessage("Izinkan aplikasi berjalan tanpa batasan baterai agar musik tidak dimatikan sistem.")
+            .setPositiveButton("Izinkan") { _, _ ->
+                try { act.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + act.packageName))) }
+                catch (_: Exception) {}
+            }
+            .setNegativeButton("Nanti", null)
+            .show()
     }
 
     private companion object {
         const val HOME = "https://music.youtube.com/"
 
+        @SuppressLint("StaticFieldLeak") // memakai MutableContextWrapper, dilepas ke application context
+        var held: WebView? = null
+
+        fun detachedClient(app: Context) = object : WebViewClient() {
+            override fun onPageFinished(v: WebView, url: String?) { v.evaluateJavascript(SCRIPT, null) }
+            override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail): Boolean {
+                held = null
+                NowPlaying.command = null
+                NowPlaying.stop(app)
+                v.destroy()
+                return true
+            }
+        }
+
         /** Membaca status pemutar halaman dan menerima perintah dari notifikasi. */
         const val SCRIPT = """
 (function(){
   if (window.emyCmd || location.hostname !== 'music.youtube.com') return;
+  // Untuk akun Premium: halaman tidak diberi tahu bahwa aplikasi di latar belakang.
+  Object.defineProperty(document, 'hidden', { get: function(){ return false; } });
+  Object.defineProperty(document, 'visibilityState', { get: function(){ return 'visible'; } });
+  window.addEventListener('visibilitychange', function(e){ e.stopImmediatePropagation(); }, true);
   var media = function(){ return document.querySelector('video'); };
   var player = function(){ return document.getElementById('movie_player'); };
   var send = function(){
@@ -168,4 +222,9 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
 })();
 """
     }
+}
+
+/** WebView yang tetap dianggap terlihat saat aplikasi di latar belakang. */
+private class BackgroundWebView(ctx: Context) : WebView(ctx) {
+    override fun onWindowVisibilityChanged(visibility: Int) = super.onWindowVisibilityChanged(View.VISIBLE)
 }
