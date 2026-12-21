@@ -9,8 +9,8 @@ android {
         applicationId = "com.emy.cycling"
         minSdk = 24
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.4.2"
+        versionCode = 10
+        versionName = "1.4.3"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {
