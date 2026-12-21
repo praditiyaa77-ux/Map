@@ -24,14 +24,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
@@ -141,7 +139,6 @@ class MainActivity : AppCompatActivity() {
     private val tick = object : Runnable {
         override fun run() {
             updateGpsUi()
-            if (bottomBar.selected == 2) updateMusicUi(false)
             ticker.postDelayed(this, 1000)
         }
     }
@@ -168,18 +165,8 @@ class MainActivity : AppCompatActivity() {
         override fun onProviderDisabled(p: String) {}
     }
 
-    // Musik
-    private lateinit var musicSearch: EditText
-    private lateinit var musicStatus: TextView
-    private lateinit var musicList: LinearLayout
-    private lateinit var musicTitle: TextView
-    private lateinit var musicSub: TextView
-    private lateinit var musicSeek: SeekBar
-    private lateinit var musicPlay: ImageView
-    private var results: List<Track> = emptyList()
-    private var seeking = false
-    private var shownTrackId: String? = null
-    private var shownPlaying: Boolean? = null
+    // Musik: YouTube Music di dalam WebView
+    private lateinit var music: MusicWeb
 
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val a = pendingAfterPerm
@@ -215,7 +202,8 @@ class MainActivity : AppCompatActivity() {
         val content = FrameLayout(this)
         pages.add(buildDashboard())
         pages.add(buildMapPage())
-        pages.add(buildMusicPage())
+        music = MusicWeb(this, pal)
+        pages.add(music.view)
         pages.add(buildActivityPage())
         pages.add(buildSettingsPage())
         pages.forEach { content.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
@@ -233,6 +221,7 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (bottomBar.selected == 2 && music.goBack()) return
                 if (bottomBar.selected != 0) showTab(0)
                 else {
                     isEnabled = false
@@ -249,11 +238,15 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ halaman
 
     private fun showTab(i: Int) {
-        pages.forEachIndexed { k, v -> v.visibility = if (k == i) View.VISIBLE else View.GONE }
+        pages.forEachIndexed { k, v ->
+            // Halaman musik digeser ke luar layar (bukan GONE) agar lagu tetap jalan saat pindah tab.
+            if (v === music.view) v.translationX = if (k == i) 0f else resources.displayMetrics.widthPixels * 2f
+            else v.visibility = if (k == i) View.VISIBLE else View.GONE
+        }
         bottomBar.selected = i
         prefs.edit().putInt("tab", i).apply()
         if (i == 1 && !centeredOnce) autoLocate(false)
-        if (i == 2) updateMusicUi(true)
+        if (i == 2) music.open() else music.hideKeyboard()
         if (i == 3) fillActivity()
         if (i == 4) fillSettings()
     }
@@ -504,166 +497,6 @@ class MainActivity : AppCompatActivity() {
         return ScrollView(this).apply { addView(setCol) }
     }
 
-    // ------------------------------------------------------------------ tab Musik (SoundCloud, Audius, Deezer)
-
-    private fun buildMusicPage(): View {
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(8))
-        }
-        page.addView(tv("Musik", 24f, pal.text, true), lp(MATCH, WRAP, 0f, 4))
-
-        val sr = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        musicSearch = EditText(this).apply {
-            hint = "Cari lagu atau artis"
-            setSingleLine()
-            setTextColor(pal.text)
-            setHintTextColor(pal.sub)
-            background = rounded(pal.card, 20)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setOnEditorActionListener { _, a, _ ->
-                if (a == EditorInfo.IME_ACTION_SEARCH) { doMusicSearch(); true } else false
-            }
-        }
-        sr.addView(musicSearch, lp(0, WRAP, 1f, 4))
-        sr.addView(chip("Cari", pal).apply { setOnClickListener { doMusicSearch() } }, lp(WRAP, WRAP, 0f, 4))
-        page.addView(sr, lp(MATCH, WRAP, 0f, 0))
-
-        musicStatus = tv("", 13f, pal.sub)
-        page.addView(musicStatus, lp(MATCH, WRAP, 0f, 4))
-
-        musicList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        page.addView(ScrollView(this).apply { addView(musicList) }, lp(MATCH, 0, 1f))
-
-        val pc = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(pal.card, 24)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
-        musicTitle = tv("Belum ada lagu", 16f, pal.text, true).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        musicSub = tv("Pilih lagu dari hasil pencarian", 12f, pal.sub).apply {
-            maxLines = 4
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        musicSeek = SeekBar(this).apply {
-            max = 1000
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {}
-                override fun onStartTrackingTouch(sb: SeekBar?) { seeking = true }
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    val d = MusicPlayer.duration
-                    if (d > 0 && sb != null) MusicPlayer.seekTo((sb.progress / 1000.0 * d).toInt())
-                    seeking = false
-                }
-            })
-        }
-        pc.addView(musicTitle)
-        pc.addView(musicSub)
-        pc.addView(musicSeek, lp(MATCH, WRAP, 0f, 0))
-
-        val ctl = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        fun cbtn(kind: String, desc: String, size: Int, bg: Int, fg: Int, onClick: () -> Unit) = ImageView(this).apply {
-            setImageDrawable(Icons.glyph(this@MainActivity, kind, size, fg))
-            scaleType = ImageView.ScaleType.CENTER
-            background = rounded(bg, 28)
-            contentDescription = desc
-            setOnClickListener { onClick() }
-        }
-        ctl.addView(cbtn("prev", "Sebelumnya", 24, pal.card2, pal.text) { MusicPlayer.prev() }, lp(dp(56), dp(56), 0f, 6))
-        musicPlay = cbtn("play", "Putar atau jeda", 28, pal.accent, pal.onAccent) { MusicPlayer.toggle() }
-        ctl.addView(musicPlay, lp(dp(64), dp(64), 0f, 6))
-        ctl.addView(cbtn("next", "Berikutnya", 24, pal.card2, pal.text) { MusicPlayer.next() }, lp(dp(56), dp(56), 0f, 6))
-        pc.addView(ctl, lp(MATCH, WRAP, 0f, 0))
-        page.addView(pc, lp(MATCH, WRAP, 0f, 4))
-        return page
-    }
-
-    private fun updateMusicStatus() {
-        if (!::musicStatus.isInitialized) return
-        if (results.isNotEmpty()) return
-        musicStatus.text = "Siap. Ketik judul lagu atau nama artis."
-    }
-
-    private fun doMusicSearch() {
-        val q = musicSearch.text.toString().trim()
-        if (q.isEmpty()) return
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(musicSearch.windowToken, 0)
-        musicStatus.text = "Mencari…"
-        Catalog.search(q) { list, err ->
-            if (isFinishing || isDestroyed) return@search
-            if (list == null) {
-                musicStatus.text = "Gagal mencari: " + (err ?: "tidak diketahui")
-            } else {
-                try {
-                    results = list
-                    musicStatus.text = if (results.isEmpty()) "Tidak ada hasil untuk \"$q\"" else "${results.size} hasil · ketuk untuk memutar"
-                    renderResults()
-                } catch (e: Exception) {
-                    musicStatus.text = "Respons pencarian tidak valid"
-                }
-            }
-        }
-    }
-
-    private fun renderResults() {
-        musicList.removeAllViews()
-        shownTrackId = MusicPlayer.current?.id
-        results.forEachIndexed { i, t ->
-            val playingNow = t.id == shownTrackId
-            val item = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = rounded(if (playingNow) pal.card2 else pal.card, 18)
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                setOnClickListener { playResult(i) }
-            }
-            item.addView(tv(t.title, 15f, if (playingNow) pal.accent else pal.text, true).apply {
-                maxLines = 2
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            })
-            val sub = listOf(t.artist, t.dur, t.tag).filter { it.isNotEmpty() }.joinToString(" · ")
-            if (sub.isNotEmpty()) item.addView(tv(sub, 12f, pal.sub))
-            musicList.addView(item, lp(MATCH, WRAP, 0f, 3))
-        }
-    }
-
-    private fun playResult(i: Int) {
-        val go = { MusicPlayer.playQueue(results, i) }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-            !prefs.getBoolean("asked_notif", false)
-        ) {
-            prefs.edit().putBoolean("asked_notif", true).apply()
-            pendingPlay = go
-            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else go()
-    }
-
-    private fun fmtMs(ms: Int): String = fmtDur((ms / 1000).toLong())
-
-    private fun updateMusicUi(full: Boolean) {
-        if (!::musicPlay.isInitialized) return
-        val t = MusicPlayer.current
-        musicTitle.text = t?.title ?: "Belum ada lagu"
-        musicSub.text = when {
-            t == null -> "Pilih lagu dari hasil pencarian"
-            MusicPlayer.error != null -> MusicPlayer.error!!
-            MusicPlayer.loading -> "Memuat audio…"
-            else -> "%s · %s / %s".format(t.artist, fmtMs(MusicPlayer.position), fmtMs(MusicPlayer.duration))
-        }
-        val d = MusicPlayer.duration
-        if (!seeking) musicSeek.progress = if (d > 0) (MusicPlayer.position * 1000L / d).toInt() else 0
-        musicSeek.isEnabled = d > 0
-        if (shownPlaying != MusicPlayer.playing) {
-            shownPlaying = MusicPlayer.playing
-            musicPlay.setImageDrawable(Icons.glyph(this, if (MusicPlayer.playing) "pause" else "play", 28, pal.onAccent))
-        }
-        if (full && shownTrackId != t?.id) renderResults()
-    }
-
     // ------------------------------------------------------------------ tab Aktivitas
 
     private fun fillActivity() {
@@ -817,7 +650,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (SoundCloud, Audius, Deezer)", valueText("v1.5.2"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.6.0"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
@@ -1657,7 +1490,6 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         started = true
         Tracker.listener = { refresh() }
-        MusicPlayer.listener = { updateMusicUi(true) }
         ContextCompat.registerReceiver(this, provReceiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
         startGpsMonitor()
         // Pertama kali dibuka: minta izin lokasi lalu cari posisi otomatis
@@ -1666,17 +1498,15 @@ class MainActivity : AppCompatActivity() {
         ticker.removeCallbacks(tick)
         ticker.post(tick)
         refresh()
-        updateMusicUi(true)
-        updateMusicStatus()
     }
 
     override fun onStop() {
         started = false
         ticker.removeCallbacks(tick)
         stopGpsMonitor()
+        CookieManager.getInstance().flush()
         try { unregisterReceiver(provReceiver) } catch (_: Exception) {}
         Tracker.listener = null
-        MusicPlayer.listener = null
         super.onStop()
     }
 
@@ -1694,6 +1524,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         tts?.stop()
         tts?.shutdown()
+        music.destroy()
         super.onDestroy()
     }
 }
