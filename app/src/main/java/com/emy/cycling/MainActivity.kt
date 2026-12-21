@@ -186,6 +186,25 @@ class MainActivity : AppCompatActivity() {
         a?.invoke()
     }
 
+    private var dnsHost: String? = null
+    private val vpnLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == RESULT_OK) startDns()
+    }
+
+    private fun startDns() {
+        val h = dnsHost ?: return
+        startService(Intent(this, DnsVpn::class.java).putExtra("host", h))
+    }
+
+    private fun pickDns() = DnsVpn.choose(this) { h ->
+        dnsHost = h
+        if (h == null) DnsVpn.stop(this)
+        else {
+            val ask = android.net.VpnService.prepare(this)
+            if (ask != null) vpnLauncher.launch(ask) else startDns()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pal = Pal(this)
@@ -649,9 +668,15 @@ class MainActivity : AppCompatActivity() {
             }
         ), lp(MATCH, WRAP, 0f, 4))
 
+        setCol.addView(section("DNS"))
+        setCol.addView(card(
+            settingRow("System DNS", "Buka pengaturan Private DNS Android", valueText("Buka")) { DnsVpn.openSystem(this) },
+            settingRow("Custom DNS", DnsVpn.active ?: "VPN lokal, DNS-over-TLS", valueText(if (DnsVpn.active != null) "Aktif" else "Mati")) { pickDns() }
+        ), lp(MATCH, WRAP, 0f, 4))
+
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.7.1"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.8.0"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
@@ -1491,6 +1516,8 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         started = true
         Tracker.listener = { refresh() }
+        DnsVpn.changed = { if (bottomBar.selected == 4) fillSettings() }
+        DnsVpn.changed?.invoke()
         ContextCompat.registerReceiver(this, provReceiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
         startGpsMonitor()
         // Pertama kali dibuka: minta izin lokasi lalu cari posisi otomatis
@@ -1508,6 +1535,7 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
         try { unregisterReceiver(provReceiver) } catch (_: Exception) {}
         Tracker.listener = null
+        DnsVpn.changed = null
         super.onStop()
     }
 
