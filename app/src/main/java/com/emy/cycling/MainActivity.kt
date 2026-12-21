@@ -47,7 +47,6 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
-import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.gestures.RotationGestureOverlay
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -85,8 +84,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mDur: Mini
     private lateinit var aText: TextView
     private lateinit var dText: TextView
-    private lateinit var line: Polyline
-    private lateinit var guideLine: Polyline
+    private lateinit var line: RouteLine
+    private lateinit var guideLine: RouteLine
+    private val trackPts = ArrayList<GeoPoint>()
+    private lateinit var satellite: SatelliteMode
+    private lateinit var credit: TextView
     private lateinit var marker: MeMarker
     private lateinit var northBtn: NorthButton
     private lateinit var aSub: TextView
@@ -349,7 +351,7 @@ class MainActivity : AppCompatActivity() {
         ImageView(this).apply {
             setImageDrawable(Icons.glyph(this@MainActivity, kind, 26, pal.text))
             scaleType = ImageView.ScaleType.CENTER
-            background = rounded(pal.card, 26)
+            background = pill(pal.card, 26)
             contentDescription = desc
             elevation = dp(4).toFloat()
             setOnClickListener { onClick() }
@@ -390,14 +392,10 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
         }))
-        guideLine = Polyline(map)
-        line = Polyline(map)
-        guideLine.outlinePaint.color = 0xFF2979FF.toInt()
-        guideLine.outlinePaint.strokeWidth = 12f
-        line.outlinePaint.color = pal.accent
-        line.outlinePaint.strokeWidth = 12f
-        map.overlays.add(guideLine)
-        map.overlays.add(line)
+        guideLine = RouteLine(map, 0xFF2979FF.toInt())
+        line = RouteLine(map, pal.accent)
+        guideLine.addTo(map)
+        line.addTo(map)
 
         aMarker = Marker(map).apply {
             icon = Icons.bike(this@MainActivity, 40)
@@ -434,6 +432,20 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleHeadingMode() }
         }
         fabs.addView(northBtn, lp(dp(52), dp(52), 0f, 4))
+        val layer = tv("", 11f, pal.text, true, Gravity.CENTER).apply {
+            background = pill(pal.card, 26)
+            elevation = dp(4).toFloat()
+            contentDescription = "Ganti tampilan peta"
+        }
+        fun label() { layer.text = if (prefs.getBoolean("satellite", false)) "🗺️\nPeta" else "🛰️\nSatelit" }
+        label()
+        layer.setOnClickListener {
+            val on = !prefs.getBoolean("satellite", false)
+            prefs.edit().putBoolean("satellite", on).apply()
+            applySatellite(on)
+            label()
+        }
+        fabs.addView(layer, lp(dp(52), dp(52), 0f, 4))
         fabs.addView(iconFab("locate", "Cari lokasi saya") { autoLocate(true) }, lp(dp(52), dp(52), 0f, 4))
         downloadFab = iconFab("download", "Unduh peta offline") { downloadOffline() }
         fabs.addView(downloadFab, lp(dp(52), dp(52), 0f, 4))
@@ -457,6 +469,10 @@ class MainActivity : AppCompatActivity() {
         bottom.addView(stats, lp(MATCH, WRAP, 0f, 0))
         mapCtl = Controls(this, pal, { requestStart() }, { Tracker.togglePause() }, { confirmFinish() })
         bottom.addView(mapCtl, lp(MATCH, WRAP, 0f, 0).apply { topMargin = dp(8) })
+        credit = tv("", 9f, pal.sub, false, Gravity.CENTER)
+        bottom.addView(credit, lp(MATCH, WRAP, 0f, 0))
+        satellite = SatelliteMode(this, map)
+        applySatellite(prefs.getBoolean("satellite", false))
         f.addView(bottom, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
             setMargins(dp(12), 0, dp(12), dp(12))
         })
@@ -624,7 +640,15 @@ class MainActivity : AppCompatActivity() {
     private fun section(title: String): TextView =
         tv(title, 12f, pal.sub, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) }
 
-    private fun valueText(s: String): TextView = tv(s, 15f, pal.accent, true)
+    private fun valueText(s: String): TextView = tv(s, 13f, pal.accent, true).apply {
+        background = rounded(pal.card2, 16)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+    }
+
+    private fun applySatellite(on: Boolean) {
+        satellite.apply(on)
+        credit.text = if (on) "Citra © Esri, Maxar, Earthstar Geographics" else "© OpenStreetMap"
+    }
 
     private fun settingRow(title: String, sub: String, right: View?, onClick: (() -> Unit)? = null): LinearLayout {
         val r = LinearLayout(this).apply {
@@ -696,7 +720,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.9.0"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.10.0"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
@@ -1467,7 +1491,7 @@ class MainActivity : AppCompatActivity() {
 
         // Rute panduan
         if (Guide.pts !== guideShown) {
-            guideLine.setPoints(Guide.pts.map { GeoPoint(it.lat, it.lon) })
+            guideLine.set(Guide.pts.map { GeoPoint(it.lat, it.lon) })
             guideShown = Guide.pts
         }
         var navVisible = false
@@ -1529,14 +1553,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Jejak & posisi di peta
-        if (t.points.size < drawn) { line.setPoints(ArrayList<GeoPoint>()); drawn = 0 }
+        if (t.points.size < drawn) { trackPts.clear(); line.set(trackPts); drawn = 0 }
         var changed = false
         while (drawn < t.points.size) {
             val p = t.points[drawn]
-            line.addPoint(GeoPoint(p.lat, p.lon))
+            trackPts.add(GeoPoint(p.lat, p.lon))
             drawn++
             changed = true
         }
+        if (changed) line.set(trackPts)
         if (t.hasFix) {
             val g = GeoPoint(t.lat, t.lon)
             marker.position = g
