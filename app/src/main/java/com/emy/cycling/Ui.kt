@@ -4,7 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.RippleDrawable
+import androidx.core.graphics.ColorUtils
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -45,6 +48,13 @@ class Pal(ctx: Context) {
 fun Context.rounded(color: Int, r: Int = 16): GradientDrawable =
     GradientDrawable().apply { setColor(color); cornerRadius = dp(r).toFloat() }
 
+/** Latar tombol: gradasi halus + efek riak saat disentuh. */
+fun Context.pill(color: Int, r: Int = 28): RippleDrawable {
+    val top = ColorUtils.blendARGB(color, Color.WHITE, 0.14f)
+    val shape = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, color)).apply { cornerRadius = dp(r).toFloat() }
+    return RippleDrawable(ColorStateList.valueOf(0x40808080), shape, null)
+}
+
 fun Context.tv(t: String, size: Float, color: Int, bold: Boolean = false, grav: Int = Gravity.START): TextView =
     TextView(this).apply {
         text = t; textSize = size; setTextColor(color); gravity = grav
@@ -56,13 +66,16 @@ fun Context.lp(w: Int, h: Int, weight: Float = 0f, m: Int = 0) =
 
 fun Context.btn(t: String, bg: Int, fg: Int): Button = Button(this).apply {
     text = t; setTextColor(fg); isAllCaps = false; textSize = 16f
-    background = rounded(bg, 28)
+    background = pill(bg)
+    stateListAnimator = null
+    elevation = dp(3).toFloat()
     setTypeface(typeface, Typeface.BOLD)
     minimumHeight = dp(56)
 }
 
 fun Context.chip(t: String, p: Pal): TextView = tv(t, 13f, p.text, true, Gravity.CENTER).apply {
-    background = rounded(p.card, 20)
+    background = pill(p.card, 20)
+    elevation = dp(2).toFloat()
     setPadding(dp(14), dp(8), dp(14), dp(8))
 }
 
@@ -154,7 +167,7 @@ class Controls(private val ctx: Context, private val pal: Pal, onStart: () -> Un
         fin.visibility = if (running) View.VISIBLE else View.GONE
         pause.text = if (paused) "LANJUT" else "PAUSE"
         // Saat dijeda tombol berwarna aksen agar jelas bahwa menekannya melanjutkan perjalanan.
-        pause.background = ctx.rounded(if (paused) pal.accent else pal.card2, 28)
+        pause.background = ctx.pill(if (paused) pal.accent else pal.card2)
         pause.setTextColor(if (paused) pal.onAccent else pal.text)
     }
 }
