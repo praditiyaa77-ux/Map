@@ -1,0 +1,113 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+<script type="module">
+// Host YouTube.js (https://ytjs.dev) di dalam WebView tersembunyi.
+// Semua request jaringan dilewatkan ke Kotlin (Android.fetch) sehingga tidak terkena CORS dan tidak perlu server proxy.
+const VER = '__VER__';
+const pending = new Map();
+let seq = 0;
+
+function b64ToBytes(b64) {
+  const s = atob(b64); const a = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+  return a;
+}
+function bytesToB64(buf) {
+  const a = new Uint8Array(buf); let s = ''; const CH = 0x8000;
+  for (let i = 0; i < a.length; i += CH) s += String.fromCharCode.apply(null, a.subarray(i, i + CH));
+  return btoa(s);
+}
+
+// Dipanggil Kotlin setelah request native selesai (hanya metadata); isi body diambil sinkron via Android.body(id).
+window.__res = (id, metaJson) => {
+  const p = pending.get(id); if (!p) return; pending.delete(id);
+  const m = JSON.parse(metaJson);
+  if (m.error) { p.reject(new TypeError(m.error)); return; }
+  const noBody = m.status === 204 || m.status === 205 || m.status === 304;
+  const b64 = noBody ? '' : Android.body(id);
+  p.resolve(new Response(noBody ? null : b64ToBytes(b64), { status: m.status, headers: m.headers }));
+};
+
+async function nativeFetch(input, init) {
+  const req = new Request(input, init);
+  const headers = {}; req.headers.forEach((v, k) => { headers[k] = v; });
+  let body = '';
+  if (req.method !== 'GET' && req.method !== 'HEAD') body = bytesToB64(await req.arrayBuffer());
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    Android.fetch(id, req.url, req.method, JSON.stringify(headers), body);
+  });
+}
+
+let yt = null;
+const ENTRIES = ['bundle/browser.min.js', 'bundle/browser.js', '+esm'];
+
+async function loadLib() {
+  let lastErr;
+  for (const e of ENTRIES) {
+    try { return await import(`https://cdn.jsdelivr.net/npm/youtubei.js@${VER}/${e}`); }
+    catch (err) { lastErr = err; }
+  }
+  throw lastErr;
+}
+
+(async () => {
+  try {
+    const mod = await loadLib();
+    const { Innertube, Platform } = mod;
+    // Sesuai docs ytjs.dev: YouTube.js tidak punya interpreter bawaan untuk men-decipher URL stream.
+    if (Platform && Platform.shim) Platform.shim.eval = async (data) => new Function(data.output)();
+    yt = await Innertube.create({ fetch: nativeFetch });
+    Android.ready();
+  } catch (e) {
+    Android.initError(String(e && e.message ? e.message : e));
+  }
+})();
+
+const txt = (t) => (t && (t.text || (typeof t === 'string' ? t : (t.toString && t.toString())))) || '';
+
+window.ytSearch = async (id, q) => {
+  try {
+    const r = await yt.search(q, { type: 'video' });
+    const items = [];
+    for (const v of (r.results || [])) {
+      const vid = v.id || v.video_id;
+      if (!vid || v.type !== 'Video') continue;
+      items.push({
+        id: vid,
+        title: txt(v.title),
+        artist: (v.author && v.author.name) ? v.author.name : '',
+        dur: v.duration ? txt(v.duration) : ''
+      });
+      if (items.length >= 25) break;
+    }
+    Android.result(id, JSON.stringify({ items }), '');
+  } catch (e) { Android.result(id, '', String(e && e.message ? e.message : e)); }
+};
+
+// Ambil URL audio terbaik. Beberapa client InnerTube dicoba berurutan karena ketersediaan stream berubah-ubah.
+const CLIENTS = ['IOS', 'ANDROID', 'TV', 'WEB'];
+window.ytResolve = async (id, vid) => {
+  let lastErr = 'Stream audio tidak tersedia';
+  for (const c of CLIENTS) {
+    try {
+      const info = await yt.getBasicInfo(vid, { client: c });
+      let fmt;
+      try { fmt = info.chooseFormat({ type: 'audio', quality: 'best', format: 'mp4' }); }
+      catch (_) { fmt = info.chooseFormat({ type: 'audio', quality: 'best' }); }
+      let url = fmt.url;
+      if (!url) url = await fmt.decipher(yt.session.player);
+      if (url) {
+        Android.result(id, JSON.stringify({
+          url, client: c, mime: fmt.mime_type || '',
+          title: (info.basic_info && info.basic_info.title) || ''
+        }), '');
+        return;
+      }
+    } catch (e) { lastErr = c + ': ' + String(e && e.message ? e.message : e); }
+  }
+  Android.result(id, '', lastErr);
+};
+</script>
+</body></html>
