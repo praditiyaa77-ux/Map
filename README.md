@@ -77,5 +77,8 @@ YouTube tidak lagi bisa diputar andal (semua client ditolak: 403 / PO token / de
 - Foreground service + MediaSession: notifikasi musik, kontrol lock screen/headset (`MusicService.kt`).
 - Putar di latar belakang mengikuti akun YouTube Music (perlu login Premium).
 
+## v1.8.0
+- Pengaturan DNS: pintasan Private DNS sistem, dan Custom DNS (AdGuard, Google, Cloudflare, hostname sendiri) lewat VPN lokal + DNS-over-TLS (`DnsVpn.kt`).
+
 ## Rencana berikutnya
 - Analisis AI dari performa bersepeda (tren, saran latihan).
