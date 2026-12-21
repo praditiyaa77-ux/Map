@@ -87,14 +87,19 @@ window.ytSearch = async (id, q) => {
 };
 
 // Ambil URL audio terbaik. Beberapa client InnerTube dicoba berurutan karena ketersediaan stream berubah-ubah.
-const CLIENTS = ['IOS', 'ANDROID', 'TV', 'WEB'];
+// Urutan HARUS sama dengan daftar `clients` di MusicPlayer (Music.kt).
+const CLIENTS = ['ANDROID_VR', 'TV_EMBEDDED', 'YTMUSIC_ANDROID', 'IOS', 'ANDROID', 'TV', 'MWEB', 'WEB'];
+const msg = (e) => String(e && e.message ? e.message : e);
 window.ytResolve = async (id, arg) => {
   const parts = String(arg).split('|');
   const vid = parts[0]; const start = parseInt(parts[1] || '0', 10) || 0;
-  let lastErr = 'Stream audio tidak tersedia';
-  for (const c of CLIENTS.slice(start)) {
+  const errs = [];
+  for (let i = start; i < CLIENTS.length; i++) {
+    const c = CLIENTS[i];
     try {
       const info = await yt.getBasicInfo(vid, { client: c });
+      const ps = info.playability_status;
+      if (ps && ps.status && ps.status !== 'OK') throw new Error(ps.status + (ps.reason ? ' (' + ps.reason + ')' : ''));
       let fmt;
       try { fmt = info.chooseFormat({ type: 'audio', quality: 'best', format: 'mp4' }); }
       catch (_) { fmt = info.chooseFormat({ type: 'audio', quality: 'best' }); }
@@ -107,9 +112,10 @@ window.ytResolve = async (id, arg) => {
         }), '');
         return;
       }
-    } catch (e) { lastErr = c + ': ' + String(e && e.message ? e.message : e); }
+      errs.push(c + ': URL kosong');
+    } catch (e) { errs.push(c + ': ' + msg(e)); }
   }
-  Android.result(id, '', lastErr);
+  Android.result(id, '', errs.join(' | '));
 };
 </script>
 </body></html>
