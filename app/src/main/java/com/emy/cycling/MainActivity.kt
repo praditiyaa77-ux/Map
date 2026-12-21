@@ -676,7 +676,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.8.0"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.8.1"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
