@@ -54,6 +54,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+private const val NAV_ZOOM = 18.0
+
 class MainActivity : AppCompatActivity() {
     private lateinit var pal: Pal
     private lateinit var prefs: SharedPreferences
@@ -110,6 +112,12 @@ class MainActivity : AppCompatActivity() {
     private var arrivedShown = false
     private var lastVoiceKey = -1
     private var follow = true
+    // Mode navigasi (saat tracking): tampilan ringkas, zoom dekat, posisi di bagian bawah layar
+    private var navMode = false
+    private lateinit var planner: View
+    private lateinit var downloadFab: View
+    private lateinit var mapPanel: LinearLayout
+    private var ctlPadding = 0
     // Peta berputar mengikuti arah gerak
     private var headingMode = true
     private var smoothBearing = 0f
@@ -352,6 +360,7 @@ class MainActivity : AppCompatActivity() {
         map = MapView(this).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
+            isTilesScaledToDpi = true // jalan dan nama jalan lebih besar di layar rapat
             controller.setZoom(17.0)
             controller.setCenter(GeoPoint(-6.2, 106.8))
             setOnTouchListener { _, e ->
@@ -412,7 +421,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), 0)
         }
-        top.addView(buildPlanner(), lp(MATCH, WRAP, 0f, 0))
+        planner = buildPlanner()
+        top.addView(planner, lp(MATCH, WRAP, 0f, 0))
         navMap = NavBanner(this, pal) { clearRoute() }
         top.addView(navMap, lp(MATCH, WRAP, 0f, 0).apply { topMargin = dp(8) })
         f.addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
@@ -425,7 +435,8 @@ class MainActivity : AppCompatActivity() {
         }
         fabs.addView(northBtn, lp(dp(52), dp(52), 0f, 4))
         fabs.addView(iconFab("locate", "Cari lokasi saya") { autoLocate(true) }, lp(dp(52), dp(52), 0f, 4))
-        fabs.addView(iconFab("download", "Unduh peta offline") { downloadOffline() }, lp(dp(52), dp(52), 0f, 4))
+        downloadFab = iconFab("download", "Unduh peta offline") { downloadOffline() }
+        fabs.addView(downloadFab, lp(dp(52), dp(52), 0f, 4))
         f.addView(fabs, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.END or Gravity.CENTER_VERTICAL).apply {
             setMargins(0, 0, dp(8), 0)
         })
@@ -435,6 +446,7 @@ class MainActivity : AppCompatActivity() {
             background = rounded(pal.card, 24)
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
+        mapPanel = bottom
         val stats = LinearLayout(this)
         mSpeed = Mini(this, pal, "KM/H", 30f)
         mDist = Mini(this, pal, "KM")
@@ -676,7 +688,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.8.1"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.8.2"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
@@ -1015,8 +1027,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun centerOn(lat: Double, lon: Double, forceZoom: Boolean) {
-        if (forceZoom || map.zoomLevelDouble < 15.0) map.controller.setZoom(17.0)
-        map.controller.animateTo(GeoPoint(lat, lon))
+        if (forceZoom || map.zoomLevelDouble < 15.0) map.controller.setZoom(if (navMode) NAV_ZOOM else 17.0)
+        map.controller.animateTo(cameraTarget(GeoPoint(lat, lon)))
+    }
+
+    /** Saat navigasi, pusat peta digeser ke depan arah gerak sehingga posisi kita tampil di bawah tengah. */
+    private fun cameraTarget(me: GeoPoint): GeoPoint {
+        if (!navMode || !headingMode || !bearingInit || map.height == 0) return me
+        val a = map.projection.fromPixels(0, 0) as GeoPoint
+        val b = map.projection.fromPixels(0, map.height / 5) as GeoPoint
+        return me.destinationPoint(a.distanceToAsDouble(b), smoothBearing.toDouble())
+    }
+
+    private fun setNavMode(on: Boolean) {
+        navMode = on
+        planner.visibility = if (on) View.GONE else View.VISIBLE
+        downloadFab.visibility = if (on) View.GONE else View.VISIBLE
+        val v = dp(if (on) 6 else 14)
+        mapPanel.setPadding(dp(16), v, dp(16), v)
+        for (i in 0 until mapCtl.childCount) {
+            val b = mapCtl.getChildAt(i)
+            if (ctlPadding == 0) ctlPadding = b.paddingTop
+            val p = if (on) ctlPadding * 2 / 3 else ctlPadding
+            b.setPadding(b.paddingLeft, p, b.paddingRight, p)
+        }
+        if (on) {
+            follow = true
+            manualRotUntil = 0L
+            map.controller.setZoom(NAV_ZOOM)
+            if (Tracker.hasFix) centerOn(Tracker.lat, Tracker.lon, false)
+        }
     }
 
     /** Cari lokasi saat ini secara otomatis: pakai fix terbaru, lokasi terakhir, lalu fix live pertama. */
@@ -1405,6 +1445,7 @@ class MainActivity : AppCompatActivity() {
         mDur.value.text = fmtDur(t.movingSec.toLong())
 
         updateGpsUi()
+        if (t.running != navMode) setNavMode(t.running)
 
         // Saat dijeda (manual maupun auto pause) tombol berubah menjadi LANJUT; kembali PAUSE saat berjalan lagi.
         dashCtl.update(t.running, t.paused || t.autoPaused)
@@ -1506,7 +1547,7 @@ class MainActivity : AppCompatActivity() {
                 map.controller.setCenter(g)
                 centeredOnce = true
             } else if (follow && changed) {
-                map.controller.animateTo(g)
+                map.controller.animateTo(cameraTarget(g))
             }
         }
         map.invalidate()
