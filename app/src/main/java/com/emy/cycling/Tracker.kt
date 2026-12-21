@@ -20,6 +20,7 @@ object Tracker {
     var lat = 0.0
     var lon = 0.0
     var hasFix = false
+    var lastFixAt = 0L
     var weightKg = 70f
     var listener: (() -> Unit)? = null
 
@@ -48,7 +49,7 @@ object Tracker {
         running = false; paused = false; autoPaused = false
         startTime = 0L; distanceM = 0.0; movingSec = 0.0
         maxKmh = 0f; curKmh = 0f; accuracy = -1f; bearing = 0f
-        ascent = 0.0; descent = 0.0; hasFix = false
+        ascent = 0.0; descent = 0.0; hasFix = false; lastFixAt = 0L
         lastLoc = null; lastAlt = Double.NaN; stillSince = 0L
     }
 
@@ -62,10 +63,11 @@ object Tracker {
 
     fun onLocation(loc: Location, autoPause: Boolean) {
         accuracy = loc.accuracy
+        lastFixAt = System.currentTimeMillis()
         if (loc.accuracy > 35f) { listener?.invoke(); return }
         hasFix = true
         lat = loc.latitude; lon = loc.longitude
-        Guide.update(lat, lon)
+        if (running) Guide.update(lat, lon)
 
         val prev = lastLoc
         var kmh = when {
