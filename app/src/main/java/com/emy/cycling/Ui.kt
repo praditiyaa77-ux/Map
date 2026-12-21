@@ -131,7 +131,7 @@ class NavBanner(ctx: Context, pal: Pal, onExit: () -> Unit) : LinearLayout(ctx) 
 }
 
 /** Tombol MULAI / PAUSE / FINISH. */
-class Controls(ctx: Context, pal: Pal, onStart: () -> Unit, onPause: () -> Unit, onFinish: () -> Unit) : LinearLayout(ctx) {
+class Controls(private val ctx: Context, private val pal: Pal, onStart: () -> Unit, onPause: () -> Unit, onFinish: () -> Unit) : LinearLayout(ctx) {
     private val start = ctx.btn("MULAI", pal.accent, pal.onAccent)
     private val pause = ctx.btn("PAUSE", pal.card2, pal.text)
     private val fin = ctx.btn("FINISH", pal.danger, 0xFFFFFFFF.toInt())
@@ -150,6 +150,9 @@ class Controls(ctx: Context, pal: Pal, onStart: () -> Unit, onPause: () -> Unit,
         pause.visibility = if (running) View.VISIBLE else View.GONE
         fin.visibility = if (running) View.VISIBLE else View.GONE
         pause.text = if (paused) "LANJUT" else "PAUSE"
+        // Saat dijeda tombol berwarna aksen agar jelas bahwa menekannya melanjutkan perjalanan.
+        pause.background = ctx.rounded(if (paused) pal.accent else pal.card2, 28)
+        pause.setTextColor(if (paused) pal.onAccent else pal.text)
     }
 }
 
