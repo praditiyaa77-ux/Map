@@ -41,7 +41,6 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import org.osmdroid.events.MapEventsReceiver
-import org.osmdroid.tileprovider.cachemanager.CacheManager
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
@@ -118,7 +117,6 @@ class MainActivity : AppCompatActivity() {
     private var monitoring = false
     private var locateRequested = false
     private var pendingPlay: (() -> Unit)? = null
-    private var dlCancel: (() -> Unit)? = null
     private val ticker = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -1090,6 +1088,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Rentang tile (xMin, xMax, yMin, yMax) untuk bounding box pada zoom z. */
+    private fun tileRange(box: BoundingBox, z: Int): IntArray {
+        val n = 1 shl z
+        fun tx(lon: Double) = Math.floor((lon + 180.0) / 360.0 * n).toInt().coerceIn(0, n - 1)
+        fun ty(lat: Double): Int {
+            val l = Math.toRadians(lat.coerceIn(-85.0511, 85.0511))
+            return Math.floor((1.0 - Math.log(Math.tan(l) + 1.0 / Math.cos(l)) / Math.PI) / 2.0 * n).toInt().coerceIn(0, n - 1)
+        }
+        return intArrayOf(tx(box.lonWest), tx(box.lonEast), ty(box.latNorth), ty(box.latSouth))
+    }
+
+    private fun countTiles(box: BoundingBox, zMax: Int): Int {
+        var total = 0L
+        for (z in 13..zMax) {
+            val r = tileRange(box, z)
+            total += (r[1] - r[0] + 1).toLong() * (r[3] - r[2] + 1).toLong()
+        }
+        return if (total > Int.MAX_VALUE) Int.MAX_VALUE else total.toInt()
+    }
+
     private fun downloadOffline() {
         try {
             if (map.width == 0 || map.height == 0) { toast("Buka tab Peta dulu"); return }
@@ -1102,15 +1120,14 @@ class MainActivity : AppCompatActivity() {
                 (vb.latSouth - padLat).coerceAtLeast(-85.0),
                 (vb.lonWest - padLon).coerceAtLeast(-180.0)
             )
-            val cm = CacheManager(map)
             var zMax = 17
-            while (zMax > 13 && cm.possibleTilesInArea(box, 13, zMax) > 1500) zMax--
-            val total = cm.possibleTilesInArea(box, 13, zMax)
+            while (zMax > 13 && countTiles(box, zMax) > 1500) zMax--
+            val total = countTiles(box, zMax)
             if (total > 1500) { toast("Area terlalu luas, zoom in dulu"); return }
             AlertDialog.Builder(this)
                 .setTitle("Unduh peta offline?")
                 .setMessage("Sekitar $total tile (zoom 13–$zMax) untuk area di sekitar peta yang terlihat. Butuh internet.")
-                .setPositiveButton("Unduh") { _, _ -> runOfflineDownload(cm, box, zMax, total) }
+                .setPositiveButton("Unduh") { _, _ -> runOfflineDownload(box, zMax, total) }
                 .setNegativeButton("Batal", null)
                 .show()
         } catch (e: Throwable) {
@@ -1118,7 +1135,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun runOfflineDownload(cm: CacheManager, box: BoundingBox, zMax: Int, total: Int) {
+    /**
+     * Pengunduh tile sendiri (menggantikan CacheManager osmdroid yang membuat aplikasi force close).
+     * Seluruh pekerjaan jaringan/penyimpanan ada di thread latar dan dibungkus try/catch,
+     * UI hanya disentuh lewat runOnUiThread.
+     */
+    private fun runOfflineDownload(box: BoundingBox, zMax: Int, total: Int) {
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = total.coerceAtLeast(1)
         }
@@ -1129,44 +1151,89 @@ class MainActivity : AppCompatActivity() {
             addView(label)
             addView(bar)
         }
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         val dlg = AlertDialog.Builder(this)
             .setTitle("Mengunduh peta offline")
             .setView(body)
             .setCancelable(false)
-            .setNegativeButton("Batalkan") { _, _ -> dlCancel?.invoke(); dlCancel = null }
+            .setNegativeButton("Batalkan") { _, _ -> cancelled.set(true) }
             .create()
         dlg.show()
 
-        // Callback osmdroid dipanggil dari thread latar. Semua akses UI (toast/dialog) HARUS lewat runOnUiThread,
-        // kalau tidak aplikasi force close.
-        fun done(msg: String) {
+        val ok = java.util.concurrent.atomic.AtomicInteger()
+        val fail = java.util.concurrent.atomic.AtomicInteger()
+        val firstErr = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val ua = org.osmdroid.config.Configuration.getInstance().userAgentValue
+        val expiry = System.currentTimeMillis() + 30L * 24 * 3600 * 1000
+
+        Thread {
+            var writer: org.osmdroid.tileprovider.modules.SqlTileWriter? = null
+            try {
+                val w = org.osmdroid.tileprovider.modules.SqlTileWriter()
+                writer = w
+                val tiles = ArrayList<IntArray>()
+                for (z in 13..zMax) {
+                    val r = tileRange(box, z)
+                    for (x in r[0]..r[1]) for (y in r[2]..r[3]) tiles.add(intArrayOf(z, x, y))
+                }
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+                for (t in tiles) {
+                    pool.execute {
+                        if (cancelled.get()) return@execute
+                        try {
+                            val conn = java.net.URL("https://tile.openstreetmap.org/${t[0]}/${t[1]}/${t[2]}.png")
+                                .openConnection() as java.net.HttpURLConnection
+                            conn.connectTimeout = 15000
+                            conn.readTimeout = 20000
+                            conn.setRequestProperty("User-Agent", ua)
+                            val code = conn.responseCode
+                            if (code != 200) throw java.io.IOException("HTTP $code")
+                            val bytes = conn.inputStream.use { it.readBytes() }
+                            conn.disconnect()
+                            synchronized(w) {
+                                w.saveFile(
+                                    TileSourceFactory.MAPNIK,
+                                    org.osmdroid.util.MapTileIndex.getTileIndex(t[0], t[1], t[2]),
+                                    java.io.ByteArrayInputStream(bytes),
+                                    expiry
+                                )
+                            }
+                            ok.incrementAndGet()
+                        } catch (e: Throwable) {
+                            fail.incrementAndGet()
+                            firstErr.compareAndSet(null, e.message ?: e.javaClass.simpleName)
+                        }
+                        val done = ok.get() + fail.get()
+                        if (done % 5 == 0 || done == total) {
+                            runOnUiThread {
+                                bar.progress = done
+                                label.text = "$done / $total tile"
+                            }
+                        }
+                    }
+                }
+                pool.shutdown()
+                pool.awaitTermination(30, java.util.concurrent.TimeUnit.MINUTES)
+            } catch (e: Throwable) {
+                firstErr.compareAndSet(null, e.message ?: e.javaClass.simpleName)
+                fail.set(total)
+            } finally {
+                try { writer?.onDetach() } catch (_: Throwable) {}
+            }
+            val msg = when {
+                cancelled.get() -> "Unduhan dibatalkan (${ok.get()} tile tersimpan)"
+                fail.get() == 0 -> "Peta offline selesai diunduh (${ok.get()} tile)"
+                ok.get() == 0 -> "Unduhan gagal: ${firstErr.get()}"
+                else -> "Selesai: ${ok.get()} tile tersimpan, ${fail.get()} gagal (${firstErr.get()})"
+            }
             runOnUiThread {
-                dlCancel = null
                 if (!isFinishing && !isDestroyed) {
                     try { dlg.dismiss() } catch (_: Exception) {}
                     toast(msg)
+                    map.invalidate()
                 }
             }
-        }
-        try {
-            val task = cm.downloadAreaAsyncNoUI(applicationContext, box, 13, zMax, object : CacheManager.CacheManagerCallback {
-                override fun onTaskComplete() { done("Peta offline selesai diunduh") }
-                override fun onTaskFailed(errors: Int) { done("Selesai, $errors tile gagal diunduh. Periksa koneksi lalu ulangi.") }
-                override fun updateProgress(progress: Int, currentZoomLevel: Int, zoomMin: Int, zoomMax: Int) {
-                    runOnUiThread {
-                        bar.progress = progress
-                        label.text = "Zoom $currentZoomLevel · $progress / ${bar.max} tile"
-                    }
-                }
-                override fun downloadStarted() {}
-                override fun setPossibleTilesInArea(total: Int) {
-                    runOnUiThread { bar.max = total.coerceAtLeast(1) }
-                }
-            })
-            dlCancel = { try { task.cancel(true) } catch (_: Exception) {} }
-        } catch (e: Throwable) {
-            done("Gagal memulai unduhan: " + (e.message ?: e.javaClass.simpleName))
-        }
+        }.start()
     }
 
     // ------------------------------------------------------------------ monitor GPS (aktif saat aplikasi terbuka)
