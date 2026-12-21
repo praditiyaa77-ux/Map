@@ -26,7 +26,6 @@ class App : Application() {
         // Tile yang diunduh tetap dianggap valid 30 hari agar peta offline tidak cepat kedaluwarsa.
         cfg.expirationOverrideDuration = 30L * 24 * 3600 * 1000
         AppCompatDelegate.setDefaultNightMode(themeMode(getSharedPreferences("emy", MODE_PRIVATE).getInt("theme", 0)))
-        MusicPlayer.init(this)
     }
 }
 
