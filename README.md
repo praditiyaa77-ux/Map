@@ -68,5 +68,10 @@ YouTube tidak lagi bisa diputar andal (semua client ditolak: 403 / PO token / de
 ## v1.5.2
 - Moving time hanya bertambah saat kecepatan >= 2 km/h (waktu diam tidak lagi ikut terhitung, baik auto pause aktif maupun tidak).
 
+## v1.6.0 — YouTube Music (WebView)
+- Tab Musik kini menampilkan music.youtube.com di dalam aplikasi (`MusicWeb.kt`). Pemutar lama (SoundCloud/Audius/Deezer, ExoPlayer, notifikasi musik) dihapus.
+- Lagu tetap jalan saat pindah tab. Putar di latar belakang / layar mati tidak dijamin (mengikuti aturan YouTube Music).
+- Login akun Google dapat ditolak oleh Google di dalam WebView.
+
 ## Rencana berikutnya
 - Analisis AI dari performa bersepeda (tren, saran latihan).
