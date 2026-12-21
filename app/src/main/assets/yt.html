@@ -88,9 +88,11 @@ window.ytSearch = async (id, q) => {
 
 // Ambil URL audio terbaik. Beberapa client InnerTube dicoba berurutan karena ketersediaan stream berubah-ubah.
 const CLIENTS = ['IOS', 'ANDROID', 'TV', 'WEB'];
-window.ytResolve = async (id, vid) => {
+window.ytResolve = async (id, arg) => {
+  const parts = String(arg).split('|');
+  const vid = parts[0]; const start = parseInt(parts[1] || '0', 10) || 0;
   let lastErr = 'Stream audio tidak tersedia';
-  for (const c of CLIENTS) {
+  for (const c of CLIENTS.slice(start)) {
     try {
       const info = await yt.getBasicInfo(vid, { client: c });
       let fmt;
