@@ -81,7 +81,10 @@ fun Activity.edgeToEdge(root: View, pal: Pal, bottomView: View? = null) {
     ctl.isAppearanceLightNavigationBars = !pal.dark
     ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
         val b = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-        v.setPadding(b.left, b.top, b.right, if (bottomView == null) b.bottom else 0)
+        // Saat keyboard terbuka (mis. mencari lagu), konten diangkat dan bar bawah disembunyikan.
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        v.setPadding(b.left, b.top, b.right, if (ime > 0) ime else if (bottomView == null) b.bottom else 0)
+        bottomView?.visibility = if (ime > 0) View.GONE else View.VISIBLE
         bottomView?.setPadding(0, 0, 0, b.bottom)
         insets
     }
