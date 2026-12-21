@@ -223,6 +223,7 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (bottomBar.selected == 2 && music.goBack()) return
                 if (bottomBar.selected != 0) showTab(0)
+                else if (NowPlaying.playing) moveTaskToBack(true) // jangan tutup saat musik jalan
                 else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -650,7 +651,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.6.0"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.7.0"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
