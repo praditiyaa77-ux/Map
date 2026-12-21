@@ -73,5 +73,9 @@ YouTube tidak lagi bisa diputar andal (semua client ditolak: 403 / PO token / de
 - Lagu tetap jalan saat pindah tab. Putar di latar belakang / layar mati tidak dijamin (mengikuti aturan YouTube Music).
 - Login akun Google dapat ditolak oleh Google di dalam WebView.
 
+## v1.7.0
+- Foreground service + MediaSession: notifikasi musik, kontrol lock screen/headset (`MusicService.kt`).
+- Putar di latar belakang mengikuti akun YouTube Music (perlu login Premium).
+
 ## Rencana berikutnya
 - Analisis AI dari performa bersepeda (tren, saran latihan).
