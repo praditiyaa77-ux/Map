@@ -9,16 +9,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.media.MediaPlayer
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
 import android.util.Base64
 import android.util.Log
 import android.webkit.ConsoleMessage
@@ -26,6 +20,16 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.core.app.NotificationCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -91,7 +95,7 @@ object Yt {
     }
 
     fun search(q: String, cb: (String?, String?) -> Unit) = call("ytSearch", q, cb)
-    fun resolve(videoId: String, cb: (String?, String?) -> Unit) = call("ytResolve", videoId, cb)
+    fun resolve(videoId: String, startClient: Int, cb: (String?, String?) -> Unit) = call("ytResolve", "$videoId|$startClient", cb)
 
     private fun call(fn: String, arg: String, cb: (String?, String?) -> Unit) {
         main.post {
@@ -204,10 +208,11 @@ object Yt {
     }
 }
 
-/** Pemutar audio (MediaPlayer) dengan antrean dari hasil pencarian. Semua pemanggilan dari main thread. */
+/** Pemutar audio (Media3 ExoPlayer) dengan antrean dari hasil pencarian. Semua pemanggilan dari main thread. */
 object MusicPlayer {
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
+    private val clients = listOf("IOS", "ANDROID", "TV", "WEB")
 
     var queue: List<Track> = emptyList()
     var index = -1
@@ -216,18 +221,19 @@ object MusicPlayer {
     var error: String? = null
     var listener: (() -> Unit)? = null
 
-    private var mp: MediaPlayer? = null
+    private var player: ExoPlayer? = null
     private var token = 0
-    private var focusReq: AudioFocusRequest? = null
-    private var resumeOnFocus = false
 
     val current: Track? get() = queue.getOrNull(index)
     val active: Boolean get() = current != null
 
     fun init(ctx: Context) { app = ctx.applicationContext }
 
-    val position: Int get() = try { if (mp != null && !loading) mp!!.currentPosition else 0 } catch (_: Exception) { 0 }
-    val duration: Int get() = try { if (mp != null && !loading) mp!!.duration else 0 } catch (_: Exception) { 0 }
+    val position: Int get() = try { player?.currentPosition?.toInt() ?: 0 } catch (_: Exception) { 0 }
+    val duration: Int get() {
+        val d = try { player?.duration ?: C.TIME_UNSET } catch (_: Exception) { C.TIME_UNSET }
+        return if (d == C.TIME_UNSET || d < 0) 0 else d.toInt()
+    }
 
     fun playQueue(list: List<Track>, i: Int) { queue = list; play(i) }
 
@@ -237,58 +243,90 @@ object MusicPlayer {
         error = null
         loading = true
         playing = false
-        release()
+        releasePlayer()
         val my = ++token
         MusicService.start(app)
         changed()
-        Yt.resolve(t.id) { json, err ->
+        fetch(t, 0, my)
+    }
+
+    private fun fail(my: Int, msg: String) {
+        if (my != token) return
+        loading = false; playing = false; error = msg
+        releasePlayer()
+        changed()
+    }
+
+    private fun fetch(t: Track, startClient: Int, my: Int) {
+        Yt.resolve(t.id, startClient) { json, err ->
             if (my != token) return@resolve
-            if (json == null) {
-                loading = false; error = err ?: "Gagal mengambil audio"; changed(); return@resolve
-            }
+            if (json == null) { fail(my, err ?: "Gagal mengambil audio"); return@resolve }
             try {
                 val o = JSONObject(json)
-                startPlayer(o.getString("url"), Yt.userAgentFor(o.optString("client")), my)
+                val client = o.optString("client")
+                startPlayer(o.getString("url"), Yt.userAgentFor(client), my, t, clients.indexOf(client))
             } catch (e: Exception) {
-                loading = false; error = "Data audio tidak valid"; changed()
+                fail(my, "Data audio tidak valid")
             }
         }
     }
 
-    private fun startPlayer(url: String, ua: String, my: Int) {
-        val m = MediaPlayer()
-        mp = m
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun startPlayer(url: String, ua: String, my: Int, t: Track, ci: Int) {
         try {
-            m.setAudioAttributes(
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
-            )
-            m.setWakeMode(app, PowerManager.PARTIAL_WAKE_LOCK)
-            m.setDataSource(app, Uri.parse(url), hashMapOf("User-Agent" to ua))
-            m.setOnPreparedListener {
-                if (my != token) { it.release(); return@setOnPreparedListener }
-                requestFocus()
-                it.start()
-                loading = false; playing = true; changed()
-            }
-            m.setOnCompletionListener { if (my == token) next() }
-            m.setOnErrorListener { _, w, e ->
-                if (my == token) { loading = false; playing = false; error = "Pemutaran gagal ($w/$e)"; changed() }
+            val ds = DefaultHttpDataSource.Factory()
+                .setUserAgent(ua)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(20000)
+            val p = ExoPlayer.Builder(app)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(ds))
+                .build()
+            p.setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 true
-            }
-            m.prepareAsync()
-        } catch (e: Exception) {
-            loading = false; playing = false; error = "Gagal memutar: ${e.message}"; changed()
+            )
+            p.setHandleAudioBecomingNoisy(true)
+            p.setWakeMode(C.WAKE_MODE_NETWORK)
+            p.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (my != token) return
+                    when (state) {
+                        Player.STATE_READY -> { loading = false; changed() }
+                        Player.STATE_ENDED -> { playing = false; next() }
+                    }
+                }
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (my != token) return
+                    playing = playWhenReady
+                    changed()
+                }
+                override fun onPlayerError(e: PlaybackException) {
+                    if (my != token) return
+                    val code = (e.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                    val detail = e.errorCodeName + (if (code != null) " HTTP $code" else "")
+                    if (ci in 0 until clients.size - 1) {
+                        // Stream client ini ditolak: coba client InnerTube berikutnya.
+                        Log.w("MusicPlayer", "client ${clients[ci]} gagal ($detail), coba berikutnya")
+                        main.post { if (my == token) { releasePlayer(); loading = true; changed(); fetch(t, ci + 1, my) } }
+                    } else {
+                        main.post { fail(my, "Gagal memutar: $detail") }
+                    }
+                }
+            })
+            p.setMediaItem(MediaItem.fromUri(url))
+            p.playWhenReady = true
+            p.prepare()
+            player = p
+        } catch (e: Throwable) {
+            fail(my, "Gagal memutar: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
     fun toggle() {
-        val m = mp ?: return
-        if (loading) return
-        try {
-            if (m.isPlaying) { m.pause(); playing = false }
-            else { requestFocus(); m.start(); playing = true }
-        } catch (_: Exception) {}
+        val p = player ?: return
+        p.playWhenReady = !p.playWhenReady
+        playing = p.playWhenReady
         changed()
     }
 
@@ -297,63 +335,24 @@ object MusicPlayer {
         if (position > 4000) seekTo(0) else if (index > 0) play(index - 1)
     }
 
-    fun seekTo(ms: Int) { try { mp?.seekTo(ms) } catch (_: Exception) {} }
+    fun seekTo(ms: Int) { try { player?.seekTo(ms.toLong()) } catch (_: Exception) {} }
 
     fun stop() {
         token++
-        release()
-        abandonFocus()
+        releasePlayer()
         queue = emptyList(); index = -1; loading = false; playing = false; error = null
         MusicService.stop(app)
         changed()
     }
 
-    private fun release() {
-        try { mp?.release() } catch (_: Exception) {}
-        mp = null
+    private fun releasePlayer() {
+        try { player?.release() } catch (_: Exception) {}
+        player = null
     }
 
     private fun changed() {
         listener?.invoke()
         MusicService.refresh()
-    }
-
-    private val focusListener = AudioManager.OnAudioFocusChangeListener { f ->
-        when (f) {
-            AudioManager.AUDIOFOCUS_LOSS -> { resumeOnFocus = false; pauseQuiet() }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> { resumeOnFocus = playing; pauseQuiet() }
-            AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocus) { resumeOnFocus = false; toggle() }
-        }
-    }
-
-    private fun pauseQuiet() {
-        try { if (mp?.isPlaying == true) { mp?.pause(); playing = false; changed() } } catch (_: Exception) {}
-    }
-
-    private fun requestFocus() {
-        val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (Build.VERSION.SDK_INT >= 26) {
-            val r = focusReq ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
-                )
-                .setOnAudioFocusChangeListener(focusListener, main).build()
-            focusReq = r
-            am.requestAudioFocus(r)
-        } else {
-            @Suppress("DEPRECATION")
-            am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
-        }
-    }
-
-    private fun abandonFocus() {
-        val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (Build.VERSION.SDK_INT >= 26) focusReq?.let { am.abandonAudioFocusRequest(it) }
-        else {
-            @Suppress("DEPRECATION")
-            am.abandonAudioFocus(focusListener)
-        }
     }
 }
 
