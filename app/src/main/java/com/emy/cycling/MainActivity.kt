@@ -2,6 +2,7 @@ package com.emy.cycling
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.animation.ValueAnimator
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -48,6 +50,7 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import org.osmdroid.views.overlay.gestures.RotationGestureOverlay
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -84,7 +87,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dText: TextView
     private lateinit var line: Polyline
     private lateinit var guideLine: Polyline
-    private lateinit var marker: Marker
+    private lateinit var marker: MeMarker
+    private lateinit var northBtn: NorthButton
+    private lateinit var aSub: TextView
+    private lateinit var dSub: TextView
     private lateinit var destMarker: Marker
     private lateinit var aMarker: Marker
 
@@ -106,6 +112,20 @@ class MainActivity : AppCompatActivity() {
     private var arrivedShown = false
     private var lastVoiceKey = -1
     private var follow = true
+    // Peta berputar mengikuti arah gerak
+    private var headingMode = true
+    private var smoothBearing = 0f
+    private var bearingInit = false
+    private var manualRotUntil = 0L
+    private var rotAnim: ValueAnimator? = null
+    // Nama jalan/kota (reverse geocoding)
+    private var meAddr: String? = null
+    private var originAddr: String? = null
+    private var destAddr: String? = null
+    private var meGeoAt = 0L
+    private var meGeoLat = 0.0
+    private var meGeoLon = 0.0
+    private var meGeoBusy = false
     private var centeredOnce = false
     private var pendingAfterPerm: (() -> Unit)? = null
 
@@ -321,8 +341,19 @@ class MainActivity : AppCompatActivity() {
             setMultiTouchControls(true)
             controller.setZoom(17.0)
             controller.setCenter(GeoPoint(-6.2, 106.8))
-            setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_MOVE) follow = false; false }
+            setOnTouchListener { _, e ->
+                if (e.action == MotionEvent.ACTION_MOVE) {
+                    follow = false
+                    // Dua jari = pengguna memutar/zoom manual: jangan langsung ditimpa rotasi otomatis.
+                    if (e.pointerCount >= 2) manualRotUntil = System.currentTimeMillis() + 10000
+                }
+                if (e.action == MotionEvent.ACTION_MOVE || e.action == MotionEvent.ACTION_UP) {
+                    northBtn.post { northBtn.rotation = map.mapOrientation }
+                }
+                false
+            }
         }
+        map.overlays.add(RotationGestureOverlay(map).apply { isEnabled = true })
         map.overlays.add(MapEventsOverlay(object : MapEventsReceiver {
             override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
                 if (pickMode == 0 || p == null) return false
@@ -358,12 +389,7 @@ class MainActivity : AppCompatActivity() {
             title = "T · Tujuan"
             isEnabled = false
         }
-        marker = Marker(map).apply {
-            icon = Icons.dot(this@MainActivity)
-            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-            title = "Posisi Anda"
-            isEnabled = false
-        }
+        marker = MeMarker(this@MainActivity).apply { isEnabled = false }
         map.overlays.add(aMarker)
         map.overlays.add(destMarker)
         map.overlays.add(marker)
@@ -379,6 +405,12 @@ class MainActivity : AppCompatActivity() {
         f.addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
 
         val fabs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        headingMode = prefs.getBoolean("heading_mode", true)
+        northBtn = NorthButton(this, pal).apply {
+            active = headingMode
+            setOnClickListener { toggleHeadingMode() }
+        }
+        fabs.addView(northBtn, lp(dp(52), dp(52), 0f, 4))
         fabs.addView(iconFab("locate", "Cari lokasi saya") { autoLocate(true) }, lp(dp(52), dp(52), 0f, 4))
         fabs.addView(iconFab("download", "Unduh peta offline") { downloadOffline() }, lp(dp(52), dp(52), 0f, 4))
         f.addView(fabs, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.END or Gravity.CENTER_VERTICAL).apply {
@@ -421,8 +453,14 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { chooseA() }
         }
         aRow.addView(ImageView(this).apply { setImageDrawable(Icons.bike(this@MainActivity, 28)) }, lp(dp(28), dp(28), 0f, 0))
-        aText = tv("Lokasi Anda", 15f, pal.text, true)
-        aRow.addView(aText, lp(0, WRAP, 1f, 10))
+        aText = tv("Lokasi Anda", 15f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        aSub = tv("", 12f, pal.sub).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val aCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(aText, lp(MATCH, WRAP))
+            addView(aSub, lp(MATCH, WRAP))
+        }
+        aRow.addView(aCol, lp(0, WRAP, 1f, 10))
 
         val dRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -430,8 +468,14 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { chooseT() }
         }
         dRow.addView(ImageView(this).apply { setImageDrawable(Icons.pin(this@MainActivity, 22, 30)) }, lp(dp(28), dp(30), 0f, 0))
-        dText = tv("Pilih tujuan", 15f, pal.sub, true)
-        dRow.addView(dText, lp(0, WRAP, 1f, 10))
+        dText = tv("Pilih tujuan", 15f, pal.sub, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        dSub = tv("", 12f, pal.sub).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE }
+        val dCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(dText, lp(MATCH, WRAP))
+            addView(dSub, lp(MATCH, WRAP))
+        }
+        dRow.addView(dCol, lp(0, WRAP, 1f, 10))
 
         rows.addView(aRow, lp(MATCH, WRAP))
         rows.addView(View(this).apply { setBackgroundColor(pal.card2) }, lp(MATCH, dp(1)))
@@ -773,7 +817,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (SoundCloud, Audius, Deezer)", valueText("v1.5.0"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (SoundCloud, Audius, Deezer)", valueText("v1.5.2"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
@@ -833,9 +877,99 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updatePlanner() {
+        if (!::aSub.isInitialized) return
         aText.text = originLabel ?: "Lokasi Anda"
         dText.text = destLabel ?: "Pilih tujuan"
         dText.setTextColor(if (destLabel == null) pal.sub else pal.text)
+        aSub.text = when {
+            origin != null -> originAddr ?: "Mencari nama jalan…"
+            meAddr != null -> meAddr
+            Tracker.hasFix -> "Mencari nama jalan…"
+            else -> "Menunggu sinyal GPS…"
+        }
+        dSub.visibility = if (dest == null) View.GONE else View.VISIBLE
+        dSub.text = destAddr ?: "Mencari nama jalan…"
+    }
+
+    /** Nama jalan/kota untuk posisi sendiri; diperbarui bila pindah >= 120 m dan sudah >= 15 detik sejak permintaan terakhir. */
+    private fun updateMeAddress(lat: Double, lon: Double) {
+        if (meGeoBusy) return
+        val now = System.currentTimeMillis()
+        if (meAddr != null) {
+            val r = FloatArray(1)
+            Location.distanceBetween(meGeoLat, meGeoLon, lat, lon, r)
+            if (r[0] < 120f || now - meGeoAt < 15000) return
+        } else if (now - meGeoAt < 8000) return
+        meGeoBusy = true
+        meGeoAt = now
+        updatePlanner()
+        Router.reverse(lat, lon) { a ->
+            meGeoBusy = false
+            if (a != null) { meAddr = a.full; meGeoLat = lat; meGeoLon = lon }
+            if (!isFinishing && !isDestroyed) updatePlanner()
+        }
+    }
+
+    private fun loadOriginAddr(p: GeoPoint) {
+        originAddr = null
+        Router.reverse(p.latitude, p.longitude) { a ->
+            if (origin != p) return@reverse
+            originAddr = a?.full ?: "%.5f, %.5f".format(Locale.US, p.latitude, p.longitude)
+            if (a != null && originLabel == "Titik di peta") originLabel = a.title
+            if (!isFinishing && !isDestroyed) updatePlanner()
+        }
+    }
+
+    private fun loadDestAddr(p: GeoPoint) {
+        destAddr = null
+        Router.reverse(p.latitude, p.longitude) { a ->
+            if (dest != p) return@reverse
+            destAddr = a?.full ?: "%.5f, %.5f".format(Locale.US, p.latitude, p.longitude)
+            if (a != null && destLabel == "Titik di peta") destLabel = a.title
+            if (!isFinishing && !isDestroyed) updatePlanner()
+        }
+    }
+
+    // ------------------------------------------------------------------ peta berputar 360°
+
+    private fun angleDelta(from: Float, to: Float): Float {
+        var d = (to - from) % 360f
+        if (d > 180f) d -= 360f
+        if (d < -180f) d += 360f
+        return d
+    }
+
+    private fun rotateMapTo(target: Float) {
+        rotAnim?.cancel()
+        val from = map.mapOrientation
+        val d = angleDelta(from, target)
+        if (Math.abs(d) < 0.5f) return
+        rotAnim = ValueAnimator.ofFloat(0f, d).apply {
+            duration = 700
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                map.setMapOrientation(from + (it.animatedValue as Float))
+                northBtn.rotation = map.mapOrientation
+            }
+            start()
+        }
+    }
+
+    private fun toggleHeadingMode() {
+        // Mode ikut-arah mati dan peta sedang miring (diputar manual): ketukan pertama meluruskan ke utara.
+        if (!headingMode && Math.abs(angleDelta(map.mapOrientation, 0f)) > 1f) { rotateMapTo(0f); return }
+        headingMode = !headingMode
+        prefs.edit().putBoolean("heading_mode", headingMode).apply()
+        northBtn.active = headingMode
+        if (headingMode) {
+            follow = true
+            manualRotUntil = 0L
+            if (Tracker.hasBearing) { smoothBearing = Tracker.bearing; bearingInit = true; rotateMapTo(-smoothBearing) }
+            toast("Peta mengikuti arah gerak")
+        } else {
+            rotateMapTo(0f)
+            toast("Utara di atas")
+        }
     }
 
     private fun clearRoute() {
@@ -843,6 +977,7 @@ class MainActivity : AppCompatActivity() {
         dest = null; origin = null; destLabel = null; originLabel = null; pickMode = 0
         destMarker.isEnabled = false
         aMarker.isEnabled = false
+        originAddr = null; destAddr = null
         wasOff = false; arrivedShown = false; lastVoiceKey = -1
         updatePlanner()
         refresh()
@@ -853,7 +988,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Titik awal (A)")
             .setItems(arrayOf("Lokasi saya", "Cari tempat", "Pilih di peta")) { _, w ->
                 if (w == 0) {
-                    origin = null; originLabel = null
+                    origin = null; originLabel = null; originAddr = null
                     aMarker.isEnabled = false
                     updatePlanner()
                     map.invalidate()
@@ -897,6 +1032,7 @@ class MainActivity : AppCompatActivity() {
         originLabel = label
         aMarker.position = p
         aMarker.isEnabled = true
+        loadOriginAddr(p)
         updatePlanner()
         map.invalidate()
         if (dest != null) requestRoute() else toast("Titik awal (A) dipilih. Sekarang pilih tujuan (T).")
@@ -907,6 +1043,7 @@ class MainActivity : AppCompatActivity() {
         destLabel = label
         destMarker.position = p
         destMarker.isEnabled = true
+        loadDestAddr(p)
         updatePlanner()
         map.invalidate()
         requestRoute()
@@ -919,8 +1056,9 @@ class MainActivity : AppCompatActivity() {
         val o = origin
         if (o != null) {
             val ol = originLabel
-            origin = d; originLabel = destLabel
-            dest = o; destLabel = ol
+            val oa = originAddr
+            origin = d; originLabel = destLabel; originAddr = destAddr
+            dest = o; destLabel = ol; destAddr = oa
             aMarker.position = d
             destMarker.position = o
             aMarker.isEnabled = true
@@ -931,8 +1069,8 @@ class MainActivity : AppCompatActivity() {
             withLocPerm {
                 currentLocation(false) { lat, lon ->
                     val me = GeoPoint(lat, lon)
-                    origin = d; originLabel = destLabel
-                    dest = me; destLabel = "Lokasi Anda"
+                    origin = d; originLabel = destLabel; originAddr = destAddr
+                    dest = me; destLabel = "Lokasi Anda"; destAddr = meAddr
                     aMarker.position = d
                     destMarker.position = me
                     aMarker.isEnabled = true
@@ -1014,6 +1152,7 @@ class MainActivity : AppCompatActivity() {
         marker.position = GeoPoint(lat, lon)
         marker.isEnabled = true
         map.invalidate()
+        updateMeAddress(lat, lon)
     }
 
     private fun centerOn(lat: Double, lon: Double, forceZoom: Boolean) {
@@ -1408,8 +1547,9 @@ class MainActivity : AppCompatActivity() {
 
         updateGpsUi()
 
-        dashCtl.update(t.running, t.paused)
-        mapCtl.update(t.running, t.paused)
+        // Saat dijeda (manual maupun auto pause) tombol berubah menjadi LANJUT; kembali PAUSE saat berjalan lagi.
+        dashCtl.update(t.running, t.paused || t.autoPaused)
+        mapCtl.update(t.running, t.paused || t.autoPaused)
 
         if (t.running && prefs.getBoolean("keep_on", true)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1492,7 +1632,17 @@ class MainActivity : AppCompatActivity() {
         if (t.hasFix) {
             val g = GeoPoint(t.lat, t.lon)
             marker.position = g
+            marker.heading = if (t.hasBearing) t.bearing else Float.NaN
             marker.isEnabled = true
+            updateMeAddress(t.lat, t.lon)
+            // Peta ikut berputar agar arah gerak selalu menghadap ke atas (seperti Google Maps).
+            if (headingMode && follow && t.hasBearing && System.currentTimeMillis() >= manualRotUntil) {
+                if (!bearingInit) { smoothBearing = t.bearing; bearingInit = true; rotateMapTo(-smoothBearing) }
+                else if (Math.abs(angleDelta(smoothBearing, t.bearing)) >= 2f) {
+                    smoothBearing = (smoothBearing + angleDelta(smoothBearing, t.bearing) * 0.5f + 360f) % 360f
+                    rotateMapTo(-smoothBearing)
+                }
+            }
             if (!centeredOnce) {
                 map.controller.setCenter(g)
                 centeredOnce = true
