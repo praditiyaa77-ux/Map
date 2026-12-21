@@ -17,6 +17,7 @@ import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -73,8 +74,9 @@ object NowPlaying {
 class MusicService : Service() {
     private lateinit var session: MediaSession
     private lateinit var wake: PowerManager.WakeLock
+    private lateinit var wifi: WifiManager.WifiLock
     private val main = Handler(Looper.getMainLooper())
-    private val releaseWake = Runnable { if (wake.isHeld) wake.release() }
+    private val releaseWake = Runnable { if (wake.isHeld) wake.release(); if (wifi.isHeld) wifi.release() }
 
     // Headset dicabut / bluetooth putus
     private val noisy = object : BroadcastReceiver() {
@@ -90,6 +92,10 @@ class MusicService : Service() {
         wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "emy:music")
         wake.setReferenceCounted(false)
+        @Suppress("DEPRECATION")
+        wifi = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "emy:music")
+        wifi.setReferenceCounted(false)
         session = MediaSession(this, "EmyMusic")
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() = send("play")
@@ -125,7 +131,7 @@ class MusicService : Service() {
     fun render(post: Boolean = true): Notification {
         val np = NowPlaying
         main.removeCallbacks(releaseWake)
-        if (np.playing) wake.acquire(60 * 60 * 1000L)
+        if (np.playing) { wake.acquire(60 * 60 * 1000L); wifi.acquire() }
         else main.postDelayed(releaseWake, 30000) // jeda singkat antar lagu
 
         val meta = MediaMetadata.Builder()
