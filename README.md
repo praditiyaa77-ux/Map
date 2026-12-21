@@ -52,10 +52,13 @@ Bisa juga dijalankan manual lewat tombol "Run workflow".
 ## v1.4.3
 - Seluruh rantai kegagalan (resolve + pemutaran per client, termasuk kode HTTP) ditampilkan di player.
 
-## v1.4.4 — Perbaikan musik
-- Sumber musik diganti dari YouTube (YouTube.js) ke **Audius** (API publik, tanpa login/API key). Semua client YouTube kini ditolak (HTTP 403 / butuh PO token / decipher gagal), jadi tidak bisa diperbaiki secara andal.
-- Pencarian dan stream langsung via HTTPS (MP3) ke ExoPlayer; otomatis coba ulang bila node konten gagal. WebView dan `assets/yt.html` dihapus.
-- Katalog Audius dominan musik independen (elektronik, hip-hop, lo-fi); lagu pop arus utama umumnya tidak ada.
+## v1.5.0 — Katalog musik lengkap (multi-sumber)
+YouTube tidak lagi bisa diputar andal (semua client ditolak: 403 / PO token / decipher gagal; yt-dlp pun dilaporkan kena 403). Diganti katalog gabungan, semua HTTPS biasa tanpa login:
+1. **SoundCloud** — lagu penuh, katalog luas (remix, cover, artis lokal). `client_id` diambil dari web player, di-cache, dan diperbarui otomatis bila 401/403.
+2. **Audius** — lagu penuh, musik independen, API publik.
+3. **Deezer** — katalog arus utama (pop/Indonesia). API publiknya hanya cuplikan 30 dtk, jadi saat diputar app mencari versi penuhnya di SoundCloud (durasi ±6 dtk + judul/artis cocok); jika tidak ada, cuplikan 30 dtk yang diputar.
+- Pencarian paralel; satu sumber gagal tidak menggagalkan yang lain. Pemutar coba ulang otomatis dan re-resolve URL SoundCloud yang kedaluwarsa.
+- Catatan: SoundCloud memakai API web tidak resmi (melanggar ToS bila didistribusikan); untuk pemakaian pribadi. Bisa berhenti bekerja bila SoundCloud mengubah web player.
 
 ## Rencana berikutnya
 - Analisis AI dari performa bersepeda (tren, saran latihan).
