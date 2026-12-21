@@ -24,7 +24,7 @@ class DetailActivity : AppCompatActivity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         val pal = Pal(this)
-        val id = intent.getLongExtra("id", -1)
+        val id = intent.getLongExtra("id", -1L)
         val tripId = id
         val db = Db(this)
         val trip = db.trip(id)
@@ -33,28 +33,51 @@ class DetailActivity : AppCompatActivity() {
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(24))
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(chip("←", pal).apply { setOnClickListener { finish() } })
+        head.addView(chip("←", pal).apply {
+            background = rounded(pal.card, 20)
+            setOnClickListener { finish() }
+        })
         val df = SimpleDateFormat("EEE, d MMM yyyy · HH:mm", Locale("id", "ID"))
         head.addView(tv(df.format(Date(trip.start)), 17f, pal.text, true), lp(0, WRAP, 1f, 8))
         col.addView(head, lp(MATCH, WRAP, 0f, 4))
 
+        // Kartu utama
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(pal.card, 24)
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+        }
+        hero.addView(tv("JARAK", 12f, pal.sub, true))
+        hero.addView(tv(fmtKm(trip.distanceM) + " km", 44f, pal.text, true))
+        hero.addView(tv(fmtDur(trip.durationSec) + " · rata-rata " + fmt1(trip.avgKmh) + " km/h", 14f, pal.sub))
+        col.addView(hero, lp(MATCH, WRAP, 0f, 4))
+
         fun sc(label: String, v: String) = StatCard(this, pal, label).apply { value.text = v }
-        col.addView(row(sc("Jarak (km)", fmtKm(trip.distanceM)), sc("Durasi", fmtDur(trip.durationSec))))
-        col.addView(row(sc("Avg speed", fmt1(trip.avgKmh)), sc("Max speed", fmt1(trip.maxKmh))))
-        col.addView(row(sc("Kalori (kcal)", trip.kcal.toString()), sc("Naik / Turun (m)", "${trip.ascent.toInt()} / ${trip.descent.toInt()}")))
+        col.addView(row(sc("Max speed", fmt1(trip.maxKmh)), sc("Kalori (kcal)", trip.kcal.toString())))
+        col.addView(row(sc("Naik (m)", trip.ascent.toInt().toString()), sc("Turun (m)", trip.descent.toInt().toString())))
 
-        col.addView(tv("Grafik kecepatan", 13f, pal.sub), lp(MATCH, WRAP, 0f, 4))
-        col.addView(LineChart(this, pts.map { it.speedKmh }, pal.accent, pal.sub), lp(MATCH, dp(150), 0f, 4))
+        // Grafik kecepatan
+        val chartCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(pal.card, 20)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        chartCard.addView(tv("GRAFIK KECEPATAN", 11f, pal.sub, true))
+        chartCard.addView(LineChart(this, pts.map { it.speedKmh }, pal.accent, pal.sub), lp(MATCH, dp(140), 0f, 0))
+        col.addView(chartCard, lp(MATCH, WRAP, 0f, 4))
 
+        // Peta rute
         val geo = pts.map { GeoPoint(it.lat, it.lon) }
         val m = MapView(this).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
             controller.setZoom(15.0)
             if (geo.isNotEmpty()) controller.setCenter(geo[0])
+            background = rounded(pal.card, 20)
+            clipToOutline = true
             lockParentScroll()
         }
         val pl = Polyline(m).apply {
@@ -67,18 +90,6 @@ class DetailActivity : AppCompatActivity() {
         map = m
         col.addView(m, lp(MATCH, dp(280), 0f, 4))
 
-        val bExport = btn("Export GPX", pal.accent, pal.onAccent).apply {
-            setOnClickListener { exportGpx(trip, pts) }
-        }
-        val bDel = btn("Hapus", pal.card, pal.danger).apply {
-            setOnClickListener {
-                AlertDialog.Builder(this@DetailActivity)
-                    .setTitle("Hapus perjalanan ini?")
-                    .setPositiveButton("Hapus") { _, _ -> db.delete(tripId); finish() }
-                    .setNegativeButton("Batal", null)
-                    .show()
-            }
-        }
         val bFollow = btn("Ikuti rute ini", pal.card, pal.text).apply {
             setOnClickListener {
                 startActivity(
@@ -90,9 +101,28 @@ class DetailActivity : AppCompatActivity() {
             }
         }
         col.addView(bFollow, lp(MATCH, WRAP, 0f, 4))
+
+        val bExport = btn("Export GPX", pal.accent, pal.onAccent).apply {
+            setOnClickListener { exportGpx(trip, pts) }
+        }
+        val bDel = btn("Hapus", pal.card2, pal.danger).apply {
+            setOnClickListener {
+                AlertDialog.Builder(this@DetailActivity)
+                    .setTitle("Hapus perjalanan ini?")
+                    .setPositiveButton("Hapus") { _, _ -> db.delete(tripId); finish() }
+                    .setNegativeButton("Batal", null)
+                    .show()
+            }
+        }
         col.addView(row(bExport, bDel))
 
-        setContentView(ScrollView(this).apply { setBackgroundColor(pal.bg); addView(col) })
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bg)
+        }
+        root.addView(ScrollView(this).apply { addView(col) }, lp(MATCH, 0, 1f))
+        setContentView(root)
+        edgeToEdge(root, pal)
     }
 
     private fun exportGpx(trip: Trip, pts: List<Pt>) {
