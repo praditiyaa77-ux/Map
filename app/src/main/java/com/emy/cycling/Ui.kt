@@ -297,6 +297,19 @@ class BottomBar(ctx: Context, private val pal: Pal, private val labels: List<Str
                 c.drawPath(p, ip)
             }
             2 -> {
+                // Musik (not)
+                val hr = s * 0.42f
+                val hx = cx - s * 0.35f
+                val hy = cy + s * 0.55f
+                c.drawOval(RectF(hx - hr * 1.2f, hy - hr, hx + hr * 1.2f, hy + hr), ip)
+                val sx = hx + hr * 1.2f
+                c.drawLine(sx, hy, sx, cy - s * 0.85f, ip)
+                val flag = Path()
+                flag.moveTo(sx, cy - s * 0.85f)
+                flag.quadTo(sx + s * 0.9f, cy - s * 0.6f, sx + s * 0.6f, cy - s * 0.05f)
+                c.drawPath(flag, ip)
+            }
+            3 -> {
                 val bottom = cy + s * 0.85f
                 c.drawLine(cx - s * 0.65f, bottom, cx - s * 0.65f, cy - s * 0.1f, ip)
                 c.drawLine(cx, bottom, cx, cy - s * 0.9f, ip)
