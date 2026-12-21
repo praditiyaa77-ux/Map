@@ -2,23 +2,34 @@ package com.emy.cycling
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
@@ -102,15 +113,72 @@ class MainActivity : AppCompatActivity() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
-    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
-        if (r[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
-            val a = pendingAfterPerm
-            pendingAfterPerm = null
-            if (a != null) a() else startTracking()
-        } else {
-            pendingAfterPerm = null
-            toast("Izin lokasi diperlukan untuk GPS tracking")
+    // Monitor GPS saat aplikasi terbuka (agar status GPS & lokasi langsung terbaca tanpa menekan MULAI)
+    private var started = false
+    private var monitoring = false
+    private var locateRequested = false
+    private var pendingPlay: (() -> Unit)? = null
+    private var dlCancel: (() -> Unit)? = null
+    private val ticker = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            updateGpsUi()
+            if (bottomBar.selected == 2) updateMusicUi(false)
+            ticker.postDelayed(this, 1000)
         }
+    }
+    private val provReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) { restartGpsMonitor(); updateGpsUi() }
+    }
+    private val gpsListener = object : LocationListener {
+        override fun onLocationChanged(loc: Location) {
+            if (loc.provider == LocationManager.GPS_PROVIDER) {
+                if (!Tracker.running) Tracker.onLocation(loc, false)
+            } else if (!Tracker.hasFix) {
+                showMe(loc.latitude, loc.longitude)
+                if (!centeredOnce) { map.controller.setCenter(GeoPoint(loc.latitude, loc.longitude)); centeredOnce = true }
+            }
+            if (locateRequested && (loc.provider == LocationManager.GPS_PROVIDER || !Tracker.hasFix)) {
+                locateRequested = false
+                showMe(loc.latitude, loc.longitude)
+                centerOn(loc.latitude, loc.longitude, true)
+            }
+        }
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
+        override fun onProviderEnabled(p: String) {}
+        override fun onProviderDisabled(p: String) {}
+    }
+
+    // Musik
+    private lateinit var musicSearch: EditText
+    private lateinit var musicStatus: TextView
+    private lateinit var musicList: LinearLayout
+    private lateinit var musicTitle: TextView
+    private lateinit var musicSub: TextView
+    private lateinit var musicSeek: SeekBar
+    private lateinit var musicPlay: ImageView
+    private var results: List<Track> = emptyList()
+    private var seeking = false
+    private var shownTrackId: String? = null
+    private var shownPlaying: Boolean? = null
+
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val a = pendingAfterPerm
+        pendingAfterPerm = null
+        if (hasLocPerm()) {
+            startGpsMonitor()
+            a?.invoke()
+        } else if (a != null) {
+            toast("Izin lokasi diperlukan. Pilih \"Lokasi tepat\" saat diminta.")
+        }
+        updateGpsUi()
+    }
+
+    private val notifLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        val a = pendingPlay
+        pendingPlay = null
+        a?.invoke()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,6 +186,8 @@ class MainActivity : AppCompatActivity() {
         pal = Pal(this)
         prefs = getSharedPreferences("emy", MODE_PRIVATE)
         Tracker.weightKg = prefs.getFloat("weight", 70f)
+
+        Yt.init(this)
 
         tts = TextToSpeech(this) { st ->
             if (st == TextToSpeech.SUCCESS) {
@@ -129,11 +199,12 @@ class MainActivity : AppCompatActivity() {
         val content = FrameLayout(this)
         pages.add(buildDashboard())
         pages.add(buildMapPage())
+        pages.add(buildMusicPage())
         pages.add(buildActivityPage())
         pages.add(buildSettingsPage())
         pages.forEach { content.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
 
-        bottomBar = BottomBar(this, pal, listOf("Dashboard", "Peta", "Aktivitas", "Pengaturan")) { showTab(it) }
+        bottomBar = BottomBar(this, pal, listOf("Dashboard", "Peta", "Musik", "Aktivitas", "Pengaturan")) { showTab(it) }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -154,7 +225,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        showTab(prefs.getInt("tab", 0))
+        showTab(prefs.getInt("tab", 0).coerceIn(0, 4))
         updatePlanner()
         handleIntent(intent)
     }
@@ -165,15 +236,10 @@ class MainActivity : AppCompatActivity() {
         pages.forEachIndexed { k, v -> v.visibility = if (k == i) View.VISIBLE else View.GONE }
         bottomBar.selected = i
         prefs.edit().putInt("tab", i).apply()
-        if (i == 1 && !centeredOnce && !Tracker.hasFix && hasLocPerm()) {
-            currentLocation(true) { lat, lon ->
-                map.controller.setCenter(GeoPoint(lat, lon))
-                showMe(lat, lon)
-                centeredOnce = true
-            }
-        }
-        if (i == 2) fillActivity()
-        if (i == 3) fillSettings()
+        if (i == 1 && !centeredOnce) autoLocate(false)
+        if (i == 2) updateMusicUi(true)
+        if (i == 3) fillActivity()
+        if (i == 4) fillSettings()
     }
 
     private fun card(vararg v: View): LinearLayout {
@@ -200,6 +266,7 @@ class MainActivity : AppCompatActivity() {
             background = rounded(pal.card, 20)
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
+        badge.setOnClickListener { onGpsBadge() }
         head.addView(badge)
         col.addView(head, lp(MATCH, WRAP, 0f, 4))
 
@@ -231,6 +298,7 @@ class MainActivity : AppCompatActivity() {
         gpsInfo = tv("GPS belum aktif", 13f, pal.sub)
         gps.addView(gr)
         gps.addView(gpsInfo)
+        gps.setOnClickListener { onGpsBadge() }
         col.addView(gps, lp(MATCH, WRAP, 0f, 4))
 
         val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -240,9 +308,13 @@ class MainActivity : AppCompatActivity() {
         return page
     }
 
-    private fun fab(label: String, onClick: () -> Unit): TextView =
-        tv(label, 20f, pal.text, true, Gravity.CENTER).apply {
-            background = rounded(pal.card, 24)
+    private fun iconFab(kind: String, desc: String, onClick: () -> Unit): ImageView =
+        ImageView(this).apply {
+            setImageDrawable(Icons.glyph(this@MainActivity, kind, 26, pal.text))
+            scaleType = ImageView.ScaleType.CENTER
+            background = rounded(pal.card, 26)
+            contentDescription = desc
+            elevation = dp(4).toFloat()
             setOnClickListener { onClick() }
         }
 
@@ -311,8 +383,8 @@ class MainActivity : AppCompatActivity() {
         f.addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
 
         val fabs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fabs.addView(fab("◎") { follow = true; recenter() }, lp(dp(48), dp(48), 0f, 4))
-        fabs.addView(fab("↓") { downloadOffline() }, lp(dp(48), dp(48), 0f, 4))
+        fabs.addView(iconFab("locate", "Cari lokasi saya") { autoLocate(true) }, lp(dp(52), dp(52), 0f, 4))
+        fabs.addView(iconFab("download", "Unduh peta offline") { downloadOffline() }, lp(dp(52), dp(52), 0f, 4))
         f.addView(fabs, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.END or Gravity.CENTER_VERTICAL).apply {
             setMargins(0, 0, dp(8), 0)
         })
@@ -390,6 +462,170 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(12), dp(16), dp(16))
         }
         return ScrollView(this).apply { addView(setCol) }
+    }
+
+    // ------------------------------------------------------------------ tab Musik (YouTube.js)
+
+    private fun buildMusicPage(): View {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+        page.addView(tv("Musik", 24f, pal.text, true), lp(MATCH, WRAP, 0f, 4))
+
+        val sr = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        musicSearch = EditText(this).apply {
+            hint = "Cari lagu atau artis"
+            setSingleLine()
+            setTextColor(pal.text)
+            setHintTextColor(pal.sub)
+            background = rounded(pal.card, 20)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, a, _ ->
+                if (a == EditorInfo.IME_ACTION_SEARCH) { doMusicSearch(); true } else false
+            }
+        }
+        sr.addView(musicSearch, lp(0, WRAP, 1f, 4))
+        sr.addView(chip("Cari", pal).apply { setOnClickListener { doMusicSearch() } }, lp(WRAP, WRAP, 0f, 4))
+        page.addView(sr, lp(MATCH, WRAP, 0f, 0))
+
+        musicStatus = tv("", 13f, pal.sub)
+        page.addView(musicStatus, lp(MATCH, WRAP, 0f, 4))
+
+        musicList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(ScrollView(this).apply { addView(musicList) }, lp(MATCH, 0, 1f))
+
+        val pc = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(pal.card, 24)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        musicTitle = tv("Belum ada lagu", 16f, pal.text, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        musicSub = tv("Pilih lagu dari hasil pencarian", 12f, pal.sub).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        musicSeek = SeekBar(this).apply {
+            max = 1000
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) { seeking = true }
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    val d = MusicPlayer.duration
+                    if (d > 0 && sb != null) MusicPlayer.seekTo((sb.progress / 1000.0 * d).toInt())
+                    seeking = false
+                }
+            })
+        }
+        pc.addView(musicTitle)
+        pc.addView(musicSub)
+        pc.addView(musicSeek, lp(MATCH, WRAP, 0f, 0))
+
+        val ctl = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        fun cbtn(kind: String, desc: String, size: Int, bg: Int, fg: Int, onClick: () -> Unit) = ImageView(this).apply {
+            setImageDrawable(Icons.glyph(this@MainActivity, kind, size, fg))
+            scaleType = ImageView.ScaleType.CENTER
+            background = rounded(bg, 28)
+            contentDescription = desc
+            setOnClickListener { onClick() }
+        }
+        ctl.addView(cbtn("prev", "Sebelumnya", 24, pal.card2, pal.text) { MusicPlayer.prev() }, lp(dp(56), dp(56), 0f, 6))
+        musicPlay = cbtn("play", "Putar atau jeda", 28, pal.accent, pal.onAccent) { MusicPlayer.toggle() }
+        ctl.addView(musicPlay, lp(dp(64), dp(64), 0f, 6))
+        ctl.addView(cbtn("next", "Berikutnya", 24, pal.card2, pal.text) { MusicPlayer.next() }, lp(dp(56), dp(56), 0f, 6))
+        pc.addView(ctl, lp(MATCH, WRAP, 0f, 0))
+        page.addView(pc, lp(MATCH, WRAP, 0f, 4))
+        return page
+    }
+
+    private fun updateMusicStatus() {
+        if (!::musicStatus.isInitialized) return
+        if (results.isNotEmpty()) return
+        musicStatus.text = when (Yt.state) {
+            2 -> "Siap. Ketik judul lagu atau nama artis."
+            3 -> Yt.stateMsg
+            else -> "Menyiapkan YouTube.js…"
+        }
+    }
+
+    private fun doMusicSearch() {
+        val q = musicSearch.text.toString().trim()
+        if (q.isEmpty()) return
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(musicSearch.windowToken, 0)
+        musicStatus.text = if (Yt.state == 2) "Mencari…" else "Menyiapkan YouTube.js, pencarian dijalankan setelah siap…"
+        Yt.search(q) { json, err ->
+            if (isFinishing || isDestroyed) return@search
+            if (json == null) {
+                musicStatus.text = "Gagal mencari: " + (err ?: "tidak diketahui")
+            } else {
+                try {
+                    results = Yt.parseTracks(json)
+                    musicStatus.text = if (results.isEmpty()) "Tidak ada hasil untuk \"$q\"" else "${results.size} hasil · ketuk untuk memutar"
+                    renderResults()
+                } catch (e: Exception) {
+                    musicStatus.text = "Respons pencarian tidak valid"
+                }
+            }
+        }
+    }
+
+    private fun renderResults() {
+        musicList.removeAllViews()
+        shownTrackId = MusicPlayer.current?.id
+        results.forEachIndexed { i, t ->
+            val playingNow = t.id == shownTrackId
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(if (playingNow) pal.card2 else pal.card, 18)
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setOnClickListener { playResult(i) }
+            }
+            item.addView(tv(t.title, 15f, if (playingNow) pal.accent else pal.text, true).apply {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            val sub = listOf(t.artist, t.dur).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (sub.isNotEmpty()) item.addView(tv(sub, 12f, pal.sub))
+            musicList.addView(item, lp(MATCH, WRAP, 0f, 3))
+        }
+    }
+
+    private fun playResult(i: Int) {
+        val go = { MusicPlayer.playQueue(results, i) }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("asked_notif", false)
+        ) {
+            prefs.edit().putBoolean("asked_notif", true).apply()
+            pendingPlay = go
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else go()
+    }
+
+    private fun fmtMs(ms: Int): String = fmtDur((ms / 1000).toLong())
+
+    private fun updateMusicUi(full: Boolean) {
+        if (!::musicPlay.isInitialized) return
+        val t = MusicPlayer.current
+        musicTitle.text = t?.title ?: "Belum ada lagu"
+        musicSub.text = when {
+            t == null -> "Pilih lagu dari hasil pencarian"
+            MusicPlayer.error != null -> MusicPlayer.error!!
+            MusicPlayer.loading -> "Memuat audio…"
+            else -> "%s · %s / %s".format(t.artist, fmtMs(MusicPlayer.position), fmtMs(MusicPlayer.duration))
+        }
+        val d = MusicPlayer.duration
+        if (!seeking) musicSeek.progress = if (d > 0) (MusicPlayer.position * 1000L / d).toInt() else 0
+        musicSeek.isEnabled = d > 0
+        if (shownPlaying != MusicPlayer.playing) {
+            shownPlaying = MusicPlayer.playing
+            musicPlay.setImageDrawable(Icons.glyph(this, if (MusicPlayer.playing) "pause" else "play", 28, pal.onAccent))
+        }
+        if (full && shownTrackId != t?.id) renderResults()
     }
 
     // ------------------------------------------------------------------ tab Aktivitas
@@ -537,15 +773,15 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("PETA"))
         setCol.addView(card(
-            settingRow("Unduh peta offline", "Buka tab Peta, atur area, lalu tekan tombol ↓", valueText("›")) {
+            settingRow("Unduh peta offline", "Buka tab Peta, atur area, lalu tekan ikon unduh di sisi kanan peta", valueText("Buka")) {
                 showTab(1)
-                toast("Geser/zoom peta ke area yang diinginkan, lalu tekan tombol ↓")
+                toast("Geser/zoom peta ke area yang diinginkan, lalu tekan ikon unduh")
             }
         ), lp(MATCH, WRAP, 0f, 4))
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · export GPX", valueText("v1.3.0"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (YouTube.js)", valueText("v1.4.0"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
@@ -788,18 +1024,50 @@ class MainActivity : AppCompatActivity() {
         map.invalidate()
     }
 
-    private fun recenter() {
-        map.controller.setZoom(17.0)
-        if (Tracker.hasFix) {
-            map.controller.animateTo(GeoPoint(Tracker.lat, Tracker.lon))
-        } else {
-            withLocPerm {
-                currentLocation(false) { lat, lon ->
-                    showMe(lat, lon)
-                    map.controller.animateTo(GeoPoint(lat, lon))
-                }
+    private fun centerOn(lat: Double, lon: Double, forceZoom: Boolean) {
+        if (forceZoom || map.zoomLevelDouble < 15.0) map.controller.setZoom(17.0)
+        map.controller.animateTo(GeoPoint(lat, lon))
+    }
+
+    /** Cari lokasi saat ini secara otomatis: pakai fix terbaru, lokasi terakhir, lalu fix live pertama. */
+    private fun autoLocate(manual: Boolean) {
+        if (manual) follow = true
+        if (!hasLocPerm()) {
+            if (manual || !prefs.getBoolean("asked_loc", false)) {
+                prefs.edit().putBoolean("asked_loc", true).apply()
+                withLocPerm { autoLocate(manual) }
             }
+            return
         }
+        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        if (!LocationManagerCompat.isLocationEnabled(lm)) {
+            if (manual) promptEnableLocation()
+            return
+        }
+        startGpsMonitor()
+        if (Tracker.hasFix && System.currentTimeMillis() - Tracker.lastFixAt < 30000) {
+            showMe(Tracker.lat, Tracker.lon)
+            centerOn(Tracker.lat, Tracker.lon, manual)
+            centeredOnce = true
+            return
+        }
+        locateRequested = true
+        currentLocation(!manual) { lat, lon ->
+            showMe(lat, lon)
+            if (!centeredOnce || manual) { centerOn(lat, lon, manual); centeredOnce = true }
+        }
+    }
+
+    private fun promptEnableLocation() {
+        AlertDialog.Builder(this)
+            .setTitle("Lokasi belum aktif")
+            .setMessage("Aktifkan Lokasi (GPS) di pengaturan HP agar posisi Anda bisa ditemukan.")
+            .setPositiveButton("Buka pengaturan") { _, _ ->
+                try { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                catch (e: Exception) { toast("Buka pengaturan Lokasi di HP secara manual") }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun routeFrom(aLat: Double, aLon: Double, zoom: Boolean) {
@@ -823,54 +1091,178 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadOffline() {
-        if (map.width == 0) { toast("Buka tab Peta dulu"); return }
-        val vb = map.boundingBox
-        val padLat = (vb.latNorth - vb.latSouth) * 1.5
-        val padLon = (vb.lonEast - vb.lonWest) * 1.5
-        val box = BoundingBox(
-            (vb.latNorth + padLat).coerceAtMost(85.0),
-            (vb.lonEast + padLon).coerceAtMost(180.0),
-            (vb.latSouth - padLat).coerceAtLeast(-85.0),
-            (vb.lonWest - padLon).coerceAtLeast(-180.0)
-        )
-        val cm = CacheManager(map)
-        var zMax = 17
-        while (zMax > 13 && cm.possibleTilesInArea(box, 13, zMax) > 1500) zMax--
-        val total = cm.possibleTilesInArea(box, 13, zMax)
-        if (total > 1500) { toast("Area terlalu luas, zoom in dulu"); return }
-        AlertDialog.Builder(this)
-            .setTitle("Unduh peta offline?")
-            .setMessage("Sekitar $total tile (zoom 13–$zMax) untuk area di sekitar peta yang terlihat. Butuh internet.")
-            .setPositiveButton("Unduh") { _, _ ->
-                cm.downloadAreaAsync(this, box, 13, zMax, object : CacheManager.CacheManagerCallback {
-                    override fun onTaskComplete() { toast("Peta offline selesai diunduh") }
-                    override fun onTaskFailed(errors: Int) { toast("Selesai dengan $errors tile gagal") }
-                    override fun updateProgress(progress: Int, currentZoomLevel: Int, zoomMin: Int, zoomMax: Int) {}
-                    override fun downloadStarted() { toast("Mengunduh peta…") }
-                    override fun setPossibleTilesInArea(total: Int) {}
-                })
+        try {
+            if (map.width == 0 || map.height == 0) { toast("Buka tab Peta dulu"); return }
+            val vb = map.boundingBox
+            val padLat = (vb.latNorth - vb.latSouth) * 1.5
+            val padLon = (vb.lonEast - vb.lonWest) * 1.5
+            val box = BoundingBox(
+                (vb.latNorth + padLat).coerceAtMost(85.0),
+                (vb.lonEast + padLon).coerceAtMost(180.0),
+                (vb.latSouth - padLat).coerceAtLeast(-85.0),
+                (vb.lonWest - padLon).coerceAtLeast(-180.0)
+            )
+            val cm = CacheManager(map)
+            var zMax = 17
+            while (zMax > 13 && cm.possibleTilesInArea(box, 13, zMax) > 1500) zMax--
+            val total = cm.possibleTilesInArea(box, 13, zMax)
+            if (total > 1500) { toast("Area terlalu luas, zoom in dulu"); return }
+            AlertDialog.Builder(this)
+                .setTitle("Unduh peta offline?")
+                .setMessage("Sekitar $total tile (zoom 13–$zMax) untuk area di sekitar peta yang terlihat. Butuh internet.")
+                .setPositiveButton("Unduh") { _, _ -> runOfflineDownload(cm, box, zMax, total) }
+                .setNegativeButton("Batal", null)
+                .show()
+        } catch (e: Throwable) {
+            toast("Tidak bisa menyiapkan unduhan: " + (e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    private fun runOfflineDownload(cm: CacheManager, box: BoundingBox, zMax: Int, total: Int) {
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = total.coerceAtLeast(1)
+        }
+        val label = TextView(this).apply { text = "Menyiapkan…"; setPadding(0, 0, 0, dp(8)) }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+            addView(label)
+            addView(bar)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Mengunduh peta offline")
+            .setView(body)
+            .setCancelable(false)
+            .setNegativeButton("Batalkan") { _, _ -> dlCancel?.invoke(); dlCancel = null }
+            .create()
+        dlg.show()
+
+        // Callback osmdroid dipanggil dari thread latar. Semua akses UI (toast/dialog) HARUS lewat runOnUiThread,
+        // kalau tidak aplikasi force close.
+        fun done(msg: String) {
+            runOnUiThread {
+                dlCancel = null
+                if (!isFinishing && !isDestroyed) {
+                    try { dlg.dismiss() } catch (_: Exception) {}
+                    toast(msg)
+                }
             }
-            .setNegativeButton("Batal", null)
-            .show()
+        }
+        try {
+            val task = cm.downloadAreaAsyncNoUI(applicationContext, box, 13, zMax, object : CacheManager.CacheManagerCallback {
+                override fun onTaskComplete() { done("Peta offline selesai diunduh") }
+                override fun onTaskFailed(errors: Int) { done("Selesai, $errors tile gagal diunduh. Periksa koneksi lalu ulangi.") }
+                override fun updateProgress(progress: Int, currentZoomLevel: Int, zoomMin: Int, zoomMax: Int) {
+                    runOnUiThread {
+                        bar.progress = progress
+                        label.text = "Zoom $currentZoomLevel · $progress / ${bar.max} tile"
+                    }
+                }
+                override fun downloadStarted() {}
+                override fun setPossibleTilesInArea(total: Int) {
+                    runOnUiThread { bar.max = total.coerceAtLeast(1) }
+                }
+            })
+            dlCancel = { try { task.cancel(true) } catch (_: Exception) {} }
+        } catch (e: Throwable) {
+            done("Gagal memulai unduhan: " + (e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    // ------------------------------------------------------------------ monitor GPS (aktif saat aplikasi terbuka)
+
+    private fun gpsState(): Int {
+        if (!hasLocPerm()) return 0
+        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        if (!LocationManagerCompat.isLocationEnabled(lm)) return 1
+        if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) return 4
+        val fresh = Tracker.accuracy >= 0 && System.currentTimeMillis() - Tracker.lastFixAt < 15000
+        return if (fresh) 3 else 2
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startGpsMonitor() {
+        if (monitoring || !started || Tracker.running || !hasLocPerm()) return
+        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        var ok = false
+        try {
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 0f, gpsListener, Looper.getMainLooper())
+                ok = true
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4000L, 0f, gpsListener, Looper.getMainLooper())
+                ok = true
+            }
+        } catch (_: Exception) {}
+        monitoring = ok
+    }
+
+    private fun stopGpsMonitor() {
+        try { (getSystemService(LOCATION_SERVICE) as LocationManager).removeUpdates(gpsListener) } catch (_: Exception) {}
+        monitoring = false
+    }
+
+    private fun restartGpsMonitor() { stopGpsMonitor(); startGpsMonitor() }
+
+    private fun onGpsBadge() {
+        when (gpsState()) {
+            0 -> withLocPerm { autoLocate(false) }
+            1, 4 -> promptEnableLocation()
+            else -> toast("GPS sudah aktif")
+        }
+    }
+
+    private fun updateGpsUi() {
+        val t = Tracker
+        val st = gpsState()
+        badge.text = when (st) {
+            0 -> "IZIN LOKASI"
+            1 -> "GPS MATI"
+            4 -> "MODE HEMAT"
+            2 -> "MENCARI GPS…"
+            else -> "GPS ACTIVE"
+        }
+        badge.setTextColor(when (st) { 3 -> pal.accent; 0, 1, 4 -> pal.danger; else -> pal.sub })
+        gpsLevel.text = when {
+            st != 3 -> "-"
+            t.accuracy <= 10 -> "Strong"
+            t.accuracy <= 20 -> "Medium"
+            else -> "Weak"
+        }
+        gpsInfo.text = when (st) {
+            0 -> "Izin lokasi belum diberikan · ketuk untuk mengizinkan"
+            1 -> "Lokasi di HP nonaktif · ketuk untuk membuka pengaturan"
+            4 -> "Lokasi aktif tapi GPS dimatikan (mode hemat baterai). Pilih mode akurasi tinggi · ketuk untuk membuka pengaturan"
+            2 -> "Menunggu sinyal GPS… (coba di tempat terbuka)"
+            else ->
+                if (t.running) "GPS tracking aktif · akurasi ±%d m · arah %s".format(Locale.US, t.accuracy.toInt(), cardinal(t.bearing))
+                else "GPS siap · akurasi ±%d m · tekan MULAI untuk merekam".format(Locale.US, t.accuracy.toInt())
+        }
     }
 
     // ------------------------------------------------------------------ perekaman
 
     private fun requestStart() {
-        val perms = ArrayList<String>()
-        perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        perms.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        val need = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-        if (need.isEmpty()) startTracking() else permLauncher.launch(need.toTypedArray())
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("asked_notif", false)
+        ) {
+            prefs.edit().putBoolean("asked_notif", true).apply()
+            pendingPlay = { requestStart() }
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        withLocPerm { startTracking() }
     }
 
     private fun startTracking() {
+        if (Tracker.running) return
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
         if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            toast("Aktifkan GPS/Lokasi dulu"); return
+            promptEnableLocation(); return
         }
-        if (Tracker.running) return
+        stopGpsMonitor()
         Tracker.reset()
         Guide.restart()
         wasOff = false; arrivedShown = false; lastVoiceKey = -1
@@ -893,11 +1285,11 @@ class MainActivity : AppCompatActivity() {
         val t = Tracker
         if (t.distanceM < 50 || t.points.size < 2) {
             toast("Perjalanan terlalu pendek, tidak disimpan")
-            t.reset(); refresh(); return
+            t.reset(); refresh(); startGpsMonitor(); return
         }
         val trip = Trip(0, t.startTime, t.movingSec.toLong(), t.distanceM, t.maxKmh, t.avgKmh, t.kcal, t.ascent, t.descent)
         val id = Db(this).saveTrip(trip, ArrayList(t.points))
-        t.reset(); Guide.restart(); refresh()
+        t.reset(); Guide.restart(); refresh(); startGpsMonitor()
         startActivity(Intent(this, DetailActivity::class.java).putExtra("id", id))
     }
 
@@ -953,23 +1345,7 @@ class MainActivity : AppCompatActivity() {
         mDist.value.text = fmtKm(t.distanceM)
         mDur.value.text = fmtDur(t.movingSec.toLong())
 
-        badge.text = when {
-            !t.running -> "GPS IDLE"
-            t.accuracy < 0 -> "MENCARI GPS…"
-            else -> "GPS ACTIVE"
-        }
-        badge.setTextColor(if (t.running) pal.accent else pal.sub)
-        gpsLevel.text = when {
-            !t.running || t.accuracy < 0 -> "-"
-            t.accuracy <= 10 -> "Strong"
-            t.accuracy <= 20 -> "Medium"
-            else -> "Weak"
-        }
-        gpsInfo.text = when {
-            !t.running -> "GPS belum aktif"
-            t.accuracy < 0 -> "Menunggu sinyal GPS…"
-            else -> "GPS tracking aktif · akurasi ±%d m · arah %s".format(Locale.US, t.accuracy.toInt(), cardinal(t.bearing))
-        }
+        updateGpsUi()
 
         dashCtl.update(t.running, t.paused)
         mapCtl.update(t.running, t.paused)
@@ -1068,19 +1444,37 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        started = true
         Tracker.listener = { refresh() }
+        MusicPlayer.listener = { updateMusicUi(true) }
+        Yt.onState = { updateMusicStatus() }
+        ContextCompat.registerReceiver(this, provReceiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
+        startGpsMonitor()
+        // Pertama kali dibuka: minta izin lokasi lalu cari posisi otomatis
+        if (!hasLocPerm() && !prefs.getBoolean("asked_loc", false)) autoLocate(false)
+        else if (!centeredOnce) autoLocate(false)
+        ticker.removeCallbacks(tick)
+        ticker.post(tick)
         refresh()
+        updateMusicUi(true)
+        updateMusicStatus()
     }
 
     override fun onStop() {
+        started = false
+        ticker.removeCallbacks(tick)
+        stopGpsMonitor()
+        try { unregisterReceiver(provReceiver) } catch (_: Exception) {}
         Tracker.listener = null
+        MusicPlayer.listener = null
+        Yt.onState = null
         super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
         map.onResume()
-        if (bottomBar.selected == 2) fillActivity()
+        if (bottomBar.selected == 3) fillActivity()
     }
 
     override fun onPause() {
