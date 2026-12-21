@@ -12,7 +12,6 @@ import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.Polyline
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -80,12 +79,7 @@ class DetailActivity : AppCompatActivity() {
             clipToOutline = true
             lockParentScroll()
         }
-        val pl = Polyline(m).apply {
-            setPoints(geo)
-            outlinePaint.color = pal.accent
-            outlinePaint.strokeWidth = 12f
-        }
-        m.overlays.add(pl)
+        RouteLine(m, pal.accent).apply { set(geo); addTo(m) }
         if (geo.size > 1) m.post { m.zoomToBoundingBox(BoundingBox.fromGeoPoints(geo), false, 80) }
         map = m
         col.addView(m, lp(MATCH, dp(280), 0f, 4))
