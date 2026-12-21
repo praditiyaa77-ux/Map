@@ -49,5 +49,8 @@ Bisa juga dijalankan manual lewat tombol "Run workflow".
 ## v1.4.2
 - Resolver audio mengumpulkan error semua client InnerTube, memeriksa playability_status, dan menambah client ANDROID_VR, TV_EMBEDDED, YTMUSIC_ANDROID.
 
+## v1.4.3
+- Seluruh rantai kegagalan (resolve + pemutaran per client, termasuk kode HTTP) ditampilkan di player.
+
 ## Rencana berikutnya
 - Analisis AI dari performa bersepeda (tren, saran latihan).
