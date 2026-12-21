@@ -9,8 +9,8 @@ android {
         applicationId = "com.emy.cycling"
         minSdk = 24
         targetSdk = 34
-        versionCode = 20
-        versionName = "1.8.2"
+        versionCode = 21
+        versionName = "1.9.0"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {
@@ -20,6 +20,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.osmdroid:osmdroid-android:6.1.18")
