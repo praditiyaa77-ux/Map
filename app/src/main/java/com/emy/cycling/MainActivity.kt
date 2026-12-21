@@ -535,6 +535,9 @@ class MainActivity : AppCompatActivity() {
         actCol.removeAllViews()
         val trips = Db(this).trips()
         actCol.addView(tv("Aktivitas", 24f, pal.text, true), lp(MATCH, WRAP, 0f, 4))
+        actCol.addView(card(
+            settingRow("Analisis & saran AI", "Ringkasan performa dan rencana latihan", valueText("Buka")) { Coach.open(this) }
+        ), lp(MATCH, WRAP, 0f, 4))
 
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
@@ -686,9 +689,14 @@ class MainActivity : AppCompatActivity() {
             settingRow("Custom DNS", DnsVpn.active ?: "VPN lokal, DNS-over-TLS", valueText(if (DnsVpn.active != null) "Aktif" else "Mati")) { pickDns() }
         ), lp(MATCH, WRAP, 0f, 4))
 
+        setCol.addView(section("DUKUNGAN"))
+        setCol.addView(card(
+            settingRow("Donasi", "QRIS sesuai nominal", valueText("Buka")) { Donate.open(this) }
+        ), lp(MATCH, WRAP, 0f, 4))
+
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.8.2"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · YouTube Music", valueText("v1.9.0"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
