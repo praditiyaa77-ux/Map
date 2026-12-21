@@ -66,6 +66,9 @@ object Yt {
     private const val UA_DESKTOP =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     private const val UA_ANDROID = "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip"
+    private const val UA_VR =
+        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    private const val UA_YTM = "com.google.android.apps.youtube.music/6.48.52 (Linux; U; Android 14) gzip"
     private const val UA_IOS = "com.google.ios.youtube/19.09.3 (iPhone16,2; U; CPU iOS 17_4 like Mac OS X)"
 
     /** Harus dipanggil dari main thread. */
@@ -130,6 +133,8 @@ object Yt {
         return when (c) {
             "5", "IOS" -> UA_IOS
             "3", "ANDROID" -> UA_ANDROID
+            "28", "ANDROID_VR" -> UA_VR
+            "21", "YTMUSIC_ANDROID" -> UA_YTM
             else -> UA_DESKTOP
         }
     }
@@ -204,6 +209,8 @@ object Yt {
     fun userAgentFor(client: String): String = when (client) {
         "IOS" -> UA_IOS
         "ANDROID" -> UA_ANDROID
+        "ANDROID_VR" -> UA_VR
+        "YTMUSIC_ANDROID" -> UA_YTM
         else -> UA_DESKTOP
     }
 }
@@ -212,7 +219,7 @@ object Yt {
 object MusicPlayer {
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
-    private val clients = listOf("IOS", "ANDROID", "TV", "WEB")
+    private val clients = listOf("ANDROID_VR", "TV_EMBEDDED", "YTMUSIC_ANDROID", "IOS", "ANDROID", "TV", "MWEB", "WEB")
 
     var queue: List<Track> = emptyList()
     var index = -1
