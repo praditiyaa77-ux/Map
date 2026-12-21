@@ -52,5 +52,10 @@ Bisa juga dijalankan manual lewat tombol "Run workflow".
 ## v1.4.3
 - Seluruh rantai kegagalan (resolve + pemutaran per client, termasuk kode HTTP) ditampilkan di player.
 
+## v1.4.4 — Perbaikan musik
+- Sumber musik diganti dari YouTube (YouTube.js) ke **Audius** (API publik, tanpa login/API key). Semua client YouTube kini ditolak (HTTP 403 / butuh PO token / decipher gagal), jadi tidak bisa diperbaiki secara andal.
+- Pencarian dan stream langsung via HTTPS (MP3) ke ExoPlayer; otomatis coba ulang bila node konten gagal. WebView dan `assets/yt.html` dihapus.
+- Katalog Audius dominan musik independen (elektronik, hip-hop, lo-fi); lagu pop arus utama umumnya tidak ada.
+
 ## Rencana berikutnya
 - Analisis AI dari performa bersepeda (tren, saran latihan).
