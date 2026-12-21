@@ -20,3 +20,11 @@ Bisa juga dijalankan manual lewat tombol "Run workflow".
 - A = lokasi saat ini (atau titik yang dipilih manual). Rute sepeda dihitung via OSRM (FOSSGIS), tampil sebagai garis biru.
 - Saat bersepeda: instruksi belokan berikutnya + jarak, sisa jarak, estimasi waktu, hitung ulang otomatis jika keluar jalur >100 m.
 - Butuh internet untuk mencari tempat dan menghitung rute (demo server publik, pemakaian wajar non-komersial).
+
+## v1.3.0 — Desain baru
+- Bottom navigation: Dashboard, Peta, Aktivitas, Pengaturan.
+- Dashboard: speedometer busur, kartu statistik, status GPS, tombol Mulai/Pause/Finish (tanpa menu pengaturan).
+- Peta: kotak rute ala Google Maps (A = ikon sepeda, T = pin merah, titik biru = posisi Anda), tukar A/T, cari tempat atau pilih di peta.
+- Aktivitas: ringkasan bulanan (ring), grafik 7 hari, daftar aktivitas terbaru.
+- Pengaturan: berat badan, target bulanan, auto pause, layar menyala, suara petunjuk, tema, peta offline.
+- Suara petunjuk belokan (Text-to-Speech bahasa Indonesia).
