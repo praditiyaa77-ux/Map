@@ -55,6 +55,7 @@ class DnsVpn : VpnService() {
                 .addRoute("10.111.222.2", 32)
                 .allowFamily(OsConstants.AF_INET6)
                 .setMtu(4096)
+                .addAllowedApplication(packageName) // DNS ini hanya untuk Emy Cycling
                 .establish()
         } catch (_: Exception) { null }
         if (fd == null) {
