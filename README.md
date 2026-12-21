@@ -42,5 +42,12 @@ Bisa juga dijalankan manual lewat tombol "Run workflow".
 4. Tombol unduh peta offline kini ikon yang digambar jelas (sebelumnya karakter "↓" yang tampil seperti ",").
 5. Tombol lokasi otomatis mencari posisi saat ini (fix terbaru, lokasi terakhir, lalu fix live pertama); juga otomatis berjalan saat aplikasi/tab Peta dibuka.
 
+## v1.4.1
+- Pemutar musik diganti ke Media3 ExoPlayer (error jelas, retry otomatis ke client InnerTube lain).
+- Unduh peta offline memakai pengunduh tile sendiri (tanpa CacheManager osmdroid).
+
+## v1.4.2
+- Resolver audio mengumpulkan error semua client InnerTube, memeriksa playability_status, dan menambah client ANDROID_VR, TV_EMBEDDED, YTMUSIC_ANDROID.
+
 ## Rencana berikutnya
 - Analisis AI dari performa bersepeda (tren, saran latihan).
