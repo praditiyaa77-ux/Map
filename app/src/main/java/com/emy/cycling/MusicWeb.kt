@@ -6,11 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -61,6 +64,8 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+        w.addJavascriptInterface(Bridge(act.applicationContext), "EmyMusic")
+        NowPlaying.command = ::control
         w.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(v: WebView?, p: Int) {
                 progress.progress = p
@@ -79,6 +84,7 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
                 return true
             }
             override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) { errorBox.visibility = View.GONE }
+            override fun onPageFinished(v: WebView, url: String?) { v.evaluateJavascript(SCRIPT, null) }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
                 if (r.isForMainFrame) { errorBox.visibility = View.VISIBLE; errorBox.bringToFront() }
             }
@@ -109,9 +115,57 @@ class MusicWeb(private val act: Activity, private val pal: Pal) {
     }
 
     fun destroy() {
+        NowPlaying.stop(act.applicationContext)
+        NowPlaying.command = null
         web?.let { view.removeView(it); it.destroy() }
         web = null
     }
 
-    private companion object { const val HOME = "https://music.youtube.com/" }
+    private class Bridge(private val ctx: Context) {
+        @JavascriptInterface
+        fun state(id: String, title: String, artist: String, playing: Boolean, pos: Double, dur: Double) {
+            Handler(Looper.getMainLooper()).post {
+                NowPlaying.update(ctx, id, title, artist, playing, pos.toLong(), dur.toLong())
+            }
+        }
+    }
+
+    private fun control(cmd: String, arg: Long) {
+        web?.evaluateJavascript("window.emyCmd && window.emyCmd('$cmd', $arg)", null)
+    }
+
+    private companion object {
+        const val HOME = "https://music.youtube.com/"
+
+        /** Membaca status pemutar halaman dan menerima perintah dari notifikasi. */
+        const val SCRIPT = """
+(function(){
+  if (window.emyCmd || location.hostname !== 'music.youtube.com') return;
+  var media = function(){ return document.querySelector('video'); };
+  var player = function(){ return document.getElementById('movie_player'); };
+  var send = function(){
+    var v = media(), p = player();
+    var d = p && p.getVideoData ? p.getVideoData() : null;
+    if (!v || !d || !d.video_id) return;
+    EmyMusic.state(d.video_id, d.title || '', d.author || '', !v.paused && !v.ended,
+      (v.currentTime || 0) * 1000, (isFinite(v.duration) ? v.duration : 0) * 1000);
+  };
+  var click = function(sel, fallback){
+    var b = document.querySelector(sel);
+    if (b) b.click(); else if (player() && player()[fallback]) player()[fallback]();
+  };
+  window.emyCmd = function(c, a){
+    var v = media(); if (!v) return;
+    if (c === 'play') v.play();
+    else if (c === 'pause') v.pause();
+    else if (c === 'seek') v.currentTime = a / 1000;
+    else if (c === 'next') click('ytmusic-player-bar .next-button', 'nextVideo');
+    else if (c === 'prev') click('ytmusic-player-bar .previous-button', 'previousVideo');
+    setTimeout(send, 300);
+  };
+  ['play','pause','seeked','loadedmetadata','ended'].forEach(function(e){ document.addEventListener(e, send, true); });
+  setInterval(send, 1000);
+})();
+"""
+    }
 }
