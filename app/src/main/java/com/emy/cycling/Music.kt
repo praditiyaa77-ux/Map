@@ -230,6 +230,8 @@ object MusicPlayer {
 
     private var player: ExoPlayer? = null
     private var token = 0
+    /** Riwayat kegagalan per client untuk satu lagu, ditampilkan utuh saat semua gagal. */
+    private val trail = ArrayList<String>()
 
     val current: Track? get() = queue.getOrNull(index)
     val active: Boolean get() = current != null
@@ -251,6 +253,7 @@ object MusicPlayer {
         loading = true
         playing = false
         releasePlayer()
+        trail.clear()
         val my = ++token
         MusicService.start(app)
         changed()
@@ -259,7 +262,8 @@ object MusicPlayer {
 
     private fun fail(my: Int, msg: String) {
         if (my != token) return
-        loading = false; playing = false; error = msg
+        loading = false; playing = false
+        error = if (trail.isEmpty()) msg else trail.joinToString(" | ") + " | " + msg
         releasePlayer()
         changed()
     }
@@ -311,7 +315,9 @@ object MusicPlayer {
                 override fun onPlayerError(e: PlaybackException) {
                     if (my != token) return
                     val code = (e.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-                    val detail = e.errorCodeName + (if (code != null) " HTTP $code" else "")
+                    val cause = e.cause?.message?.take(80)
+                    val detail = e.errorCodeName + (if (code != null) " HTTP $code" else "") + (if (cause != null && code == null) " ($cause)" else "")
+                    trail.add((clients.getOrNull(ci) ?: "?") + " [putar]: " + detail)
                     if (ci in 0 until clients.size - 1) {
                         // Stream client ini ditolak: coba client InnerTube berikutnya.
                         Log.w("MusicPlayer", "client ${clients[ci]} gagal ($detail), coba berikutnya")
