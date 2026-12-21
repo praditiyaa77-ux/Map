@@ -504,7 +504,7 @@ class MainActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         musicSub = tv("Pilih lagu dari hasil pencarian", 12f, pal.sub).apply {
-            maxLines = 1
+            maxLines = 4
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         musicSeek = SeekBar(this).apply {
@@ -779,7 +779,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (YouTube.js)", valueText("v1.4.0"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (YouTube.js)", valueText("v1.4.2"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
