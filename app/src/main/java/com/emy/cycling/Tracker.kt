@@ -15,6 +15,8 @@ object Tracker {
     var curKmh = 0f
     var accuracy = -1f
     var bearing = 0f
+    /** True bila arah gerak sudah pernah diketahui (dari GPS atau selisih dua titik). */
+    var hasBearing = false
     var ascent = 0.0
     var descent = 0.0
     var lat = 0.0
@@ -27,6 +29,9 @@ object Tracker {
     private var lastLoc: Location? = null
     private var lastAlt = Double.NaN
     private var stillSince = 0L
+    private var moveStreak = 0
+    /** Setelah dilanjutkan manual, auto pause ditahan sampai waktu ini agar tidak langsung jeda lagi. */
+    private var graceUntil = 0L
 
     val avgKmh: Float get() = if (movingSec > 0) (distanceM / movingSec * 3.6).toFloat() else 0f
 
@@ -48,16 +53,23 @@ object Tracker {
         points.clear()
         running = false; paused = false; autoPaused = false
         startTime = 0L; distanceM = 0.0; movingSec = 0.0
-        maxKmh = 0f; curKmh = 0f; accuracy = -1f; bearing = 0f
+        maxKmh = 0f; curKmh = 0f; accuracy = -1f; bearing = 0f; hasBearing = false
         ascent = 0.0; descent = 0.0; hasFix = false; lastFixAt = 0L
-        lastLoc = null; lastAlt = Double.NaN; stillSince = 0L
+        lastLoc = null; lastAlt = Double.NaN; stillSince = 0L; moveStreak = 0; graceUntil = 0L
     }
 
+    /** Tombol PAUSE / LANJUT. Saat sedang dijeda (manual maupun otomatis) tombol berfungsi sebagai LANJUT. */
     fun togglePause() {
-        paused = !paused
-        autoPaused = false
         stillSince = 0L
-        if (paused) curKmh = 0f
+        moveStreak = 0
+        if (paused || autoPaused) {
+            paused = false
+            autoPaused = false
+            graceUntil = System.currentTimeMillis() + 15000
+        } else {
+            paused = true
+            curKmh = 0f
+        }
         listener?.invoke()
     }
 
@@ -76,20 +88,40 @@ object Tracker {
             else -> 0f
         }
         if (kmh > 90f) { listener?.invoke(); return }
-        if (loc.hasBearing() && kmh > 2f) bearing = loc.bearing
+        if (kmh > 2f) {
+            if (loc.hasBearing()) { bearing = loc.bearing; hasBearing = true }
+            else if (prev != null && prev.distanceTo(loc) >= 3f) {
+                bearing = (prev.bearingTo(loc) + 360f) % 360f; hasBearing = true
+            }
+        }
         lastLoc = loc
 
-        if (!running || paused) {
+        if (!running) {
             curKmh = 0f
             listener?.invoke()
             return
+        }
+        if (paused) {
+            curKmh = 0f
+            // Dijeda manual: bila auto pause aktif, lanjut otomatis setelah bergerak stabil (>= 5 km/h, 3 titik berturut-turut).
+            if (autoPause) {
+                if (kmh >= 5f) moveStreak++ else moveStreak = 0
+                if (moveStreak >= 3) {
+                    paused = false; autoPaused = false; stillSince = 0L; moveStreak = 0
+                    graceUntil = System.currentTimeMillis() + 5000
+                } else { listener?.invoke(); return }
+            } else { listener?.invoke(); return }
         }
 
         val moving = kmh >= 2f
         if (autoPause) {
             if (!moving) {
-                if (stillSince == 0L) stillSince = loc.time
-                if (loc.time - stillSince >= 5000) autoPaused = true
+                if (System.currentTimeMillis() < graceUntil) {
+                    stillSince = 0L; autoPaused = false
+                } else {
+                    if (stillSince == 0L) stillSince = loc.time
+                    if (loc.time - stillSince >= 5000) autoPaused = true
+                }
             } else {
                 stillSince = 0L
                 autoPaused = false
@@ -101,7 +133,8 @@ object Tracker {
 
         if (prev != null && !autoPaused) {
             val dt = (loc.time - prev.time) / 1000.0
-            if (dt > 0 && dt <= 10) movingSec += dt
+            // Moving time hanya bertambah saat benar-benar bergerak (>= 2 km/h), bukan saat diam.
+            if (moving && dt > 0 && dt <= 10) movingSec += dt
             val d = prev.distanceTo(loc)
             if (moving && d >= 1f) distanceM += d
         }
