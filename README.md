@@ -60,5 +60,13 @@ YouTube tidak lagi bisa diputar andal (semua client ditolak: 403 / PO token / de
 - Pencarian paralel; satu sumber gagal tidak menggagalkan yang lain. Pemutar coba ulang otomatis dan re-resolve URL SoundCloud yang kedaluwarsa.
 - Catatan: SoundCloud memakai API web tidak resmi (melanggar ToS bila didistribusikan); untuk pemakaian pribadi. Bisa berhenti bekerja bila SoundCloud mengubah web player.
 
+## v1.5.1
+- **Peta berputar 360°**: peta otomatis berputar mengikuti arah gerak sepeda (arah jalan menghadap ke atas, seperti Google Maps), posisi Anda tampil sebagai panah. Putar manual dengan dua jari; rotasi otomatis ditahan 10 detik setelah itu. Tombol kompas (jarum merah = utara): ketuk untuk beralih mode ikut-arah / utara di atas, atau meluruskan peta ke utara bila diputar manual.
+- **Nama jalan/kota** di bawah "Lokasi Anda" dan tujuan (reverse geocoding Nominatim, contoh: "Jl. Sudirman, Menteng, Jakarta Pusat"). Lokasi Anda diperbarui tiap pindah >= 120 m.
+- **Tombol Lanjut**: saat dijeda manual maupun auto pause, tombol berubah menjadi LANJUT (berwarna aksen). Saat Auto pause aktif dan sepeda bergerak lagi, sistem dan tombol otomatis kembali berjalan (jeda manual lanjut setelah bergerak stabil >= 5 km/h). Menekan LANJUT secara manual menahan auto pause 15 detik.
+
+## v1.5.2
+- Moving time hanya bertambah saat kecepatan >= 2 km/h (waktu diam tidak lagi ikut terhitung, baik auto pause aktif maupun tidak).
+
 ## Rencana berikutnya
 - Analisis AI dari performa bersepeda (tren, saran latihan).
