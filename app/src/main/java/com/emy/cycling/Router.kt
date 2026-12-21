@@ -14,6 +14,8 @@ import java.util.Locale
 object Router {
     class Result(val pts: List<Pt>, val mans: List<Guide.RawMan>, val distM: Double, val durSec: Double)
     class Place(val name: String, val lat: Double, val lon: Double)
+    /** Alamat ringkas ala Google Maps: title = nama jalan, full = "Jalan, Kelurahan, Kota". */
+    class Addr(val title: String, val full: String)
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -90,6 +92,42 @@ object Router {
                 err = "Gagal mencari tempat (cek internet)"
             }
             main.post { done(res, err) }
+        }.start()
+    }
+
+    /** Nama jalan/kota dari koordinat (Nominatim reverse). done dipanggil di main thread; null bila gagal. */
+    fun reverse(lat: Double, lon: Double, done: (Addr?) -> Unit) {
+        Thread {
+            var res: Addr? = null
+            try {
+                val url = String.format(
+                    Locale.US,
+                    "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=id&lat=%.6f&lon=%.6f",
+                    lat, lon
+                )
+                val js = JSONObject(http(url))
+                val a = js.optJSONObject("address")
+                fun g(vararg keys: String): String? {
+                    if (a == null) return null
+                    for (k in keys) { val v = a.optString(k, ""); if (v.isNotEmpty()) return v }
+                    return null
+                }
+                val road = g("road", "pedestrian", "footway", "cycleway", "path", "residential")
+                val area = g("suburb", "neighbourhood", "quarter", "village", "hamlet", "city_district")
+                val city = g("city", "town", "municipality", "county", "regency")
+                val state = g("state")
+                val base = listOfNotNull(road, area, city).distinct()
+                var full = (if (base.size >= 2) base else (base + listOfNotNull(state)).distinct()).joinToString(", ")
+                if (full.isEmpty()) full = js.optString("display_name").split(",").take(3).joinToString(",").trim()
+                if (full.isNotEmpty()) {
+                    val name = js.optString("name", "")
+                    val title = road ?: (if (name.isNotEmpty()) name else null) ?: area ?: city ?: full
+                    res = Addr(title, full)
+                }
+            } catch (e: Exception) {
+                res = null
+            }
+            main.post { done(res) }
         }.start()
     }
 
