@@ -460,7 +460,7 @@ class MainActivity : AppCompatActivity() {
         return ScrollView(this).apply { addView(setCol) }
     }
 
-    // ------------------------------------------------------------------ tab Musik (Audius)
+    // ------------------------------------------------------------------ tab Musik (SoundCloud, Audius, Deezer)
 
     private fun buildMusicPage(): View {
         val page = LinearLayout(this).apply {
@@ -541,7 +541,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateMusicStatus() {
         if (!::musicStatus.isInitialized) return
         if (results.isNotEmpty()) return
-        musicStatus.text = "Siap. Ketik judul lagu atau nama artis (katalog Audius)."
+        musicStatus.text = "Siap. Ketik judul lagu atau nama artis."
     }
 
     private fun doMusicSearch() {
@@ -549,7 +549,7 @@ class MainActivity : AppCompatActivity() {
         if (q.isEmpty()) return
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(musicSearch.windowToken, 0)
         musicStatus.text = "Mencari…"
-        Yt.search(q) { list, err ->
+        Catalog.search(q) { list, err ->
             if (isFinishing || isDestroyed) return@search
             if (list == null) {
                 musicStatus.text = "Gagal mencari: " + (err ?: "tidak diketahui")
@@ -580,7 +580,7 @@ class MainActivity : AppCompatActivity() {
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
-            val sub = listOf(t.artist, t.dur).filter { it.isNotEmpty() }.joinToString(" · ")
+            val sub = listOf(t.artist, t.dur, t.tag).filter { it.isNotEmpty() }.joinToString(" · ")
             if (sub.isNotEmpty()) item.addView(tv(sub, 12f, pal.sub))
             musicList.addView(item, lp(MATCH, WRAP, 0f, 3))
         }
@@ -773,7 +773,7 @@ class MainActivity : AppCompatActivity() {
 
         setCol.addView(section("TENTANG"))
         setCol.addView(card(
-            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (Audius)", valueText("v1.4.4"))
+            settingRow("Emy Cycling", "GPS tracking · rute · riwayat · musik (SoundCloud, Audius, Deezer)", valueText("v1.5.0"))
         ), lp(MATCH, WRAP, 0f, 4))
     }
 
